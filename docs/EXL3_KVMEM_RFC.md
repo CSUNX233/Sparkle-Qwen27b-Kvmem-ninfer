@@ -46,6 +46,7 @@
 - **`SCP_3.00bpw`（半整数占 `41.0%`，164/400）**：主干 `{2.0: 5, 2.5: 64, 3.0: 224, 3.5: 100, 4.0: 7}`，`lm_head` 为 `4.0`（1 个），`mtp` 为 `4.0`（8 个），`visual` 为 `6.0`（164 个）。
 - **`SCP_4.00bpw`（半整数占 `15.2%`，61/400）**：主干 `{2.5: 2, 3.0: 3, 3.5: 59, 4.0: 271, 5.0: 65}`，`lm_head` 为 `5.0`（1 个），`mtp` 为 `4.0`（8 个），`visual` 为 `6.0`（164 个）。
 - **Qwen3.8-27B 分配特征**：大词表输出头 `lm_head`（4b/5b）与全局注意力 `k_proj / v_proj`（4–5b）显著加码，而耐压缩的 `q_proj` 与部分中前段 MLP 压至 `2.5b / 3.5b` 以释放体积预算。
+- **混合/半整数位宽的正向加速效应（社区实测对照）**：参见配套归档的 [AMD Strix Halo 独立实测基准](EXL3_AMD_BENCHMARK_REF.md) §2.1——同为 3.00bpw 三档对比，`SCP_3.00`（5 种位宽、41% 半整数）因自校准显著提升了主干与草稿分布对齐度，投机接受率从全整数 K3 的 **`1.27` 跃升至 `1.87`**，净生成速度反超全整数版 **+13.3%**，证明混合位宽在稠密模型上不仅不是负担，反而能通过拉高 MTP 接受率反向提速。
 
 ### 1.3 为什么不直接切 ExLlamaV3，而要保留 NInfer + KVMem 护城河？
 
@@ -123,19 +124,22 @@
   - 构建挂载：[`engine/src/ops/CMakeLists.txt`](../engine/src/ops/CMakeLists.txt)（参考 `ninfer_nvfp4_non_rdc` 建立静态库 `ninfer_exl3`）
   - 新增测试：`engine/tests/ops/test_exl3_kernels.cpp`
 - **实现要求**：
-  1. **完整保留 CUDA 三级小 `M` 分派漏斗（严禁外部按 `T<=8` 硬绑死单一核）**：
-     - **第一优先级：`exl3_gemv_int8`（`exl3_gemv_int8.cu` 融合 `dp4a` 核）** —— 这是 CUDA 与 **Blackwell (`CC_BLACKWELL` / `sm120a`) 的真正性能主力**（源码实测在 50 系直到 `K=6` 均比 FP16 核快 7%–19%，且**原生支持整数 `K=2..6` 与半整数 `h1(1.5), h2(2.5), h3(3.5)` 的 `coop` 及 `sq` 非协作变体**）。须同时保留 `Mode 2`（纯 int8 极速模式）与 **`Mode 1`（带残差误差反馈 pass，等效 15–16 bit 激活精度、KLD 与 FP16 持平）** 运行时开关（如 `NINFER_EXL3_INT8_MODE=1|2|0`）。
+  1. **完整保留 CUDA 三级小 `M` 分派漏斗与跨代架构自动分流（严禁外部按 `T<=8` 硬绑死单一核）**：
+     - **第一优先级：`exl3_gemv_int8`（`exl3_gemv_int8.cu` 融合 `dp4a` 核）** —— 这是 **Blackwell (`CC_BLACKWELL` / `sm120a`) 与 Hopper 的真正性能主力**（源码实测在 50 系直到 `K=6` 均比 FP16 核快 7%–19%，且**原生支持整数 `K=2..6` 与半整数 `h1(1.5), h2(2.5), h3(3.5)` 的 `coop` 及 `sq` 非协作变体**）。须同时保留 `Mode 2`（纯 int8 极速模式）与 **`Mode 1`（带残差误差反馈 pass，等效 15–16 bit 激活精度、KLD 与 FP16 持平）** 运行时开关（`NINFER_EXL3_INT8_MODE=1|2|0`），并**按 GPU 计算能力自动设定默认值**：Blackwell (`sm120a`) / Hopper 默认开启，而未来面向 **Ampere (`sm86`，30 系)** 编译时默认关闭（源码实测 3090 上 FP16 已吃满带宽，开启 `int8` 在 `K=2..5` 反而倒慢 6%–29%，详见 [社区对照基准](EXL3_AMD_BENCHMARK_REF.md) §5.1）。
      - **第二优先级：`exl3_gemv`（`exl3_gemv.cu` + `exl3_gemv_half_inst.cu` FP16 `m16n8k16` 核）** —— 注意其 `exl3_gemv_cfg()` 含严格的 `2<=K<=4`、`m<=8`、`k,n % 128 == 0` 及单 wave 共驻限制，不满足时返回 `false` 自动落入下一级。
      - **第三优先级：`exl3_gemm_kernel`（通用多 stage 核）+ `reconstruct` + `cublasGemmEx`** —— `exl3_gemm` 兜底所有被前两级拒绝的小/中 `M` 形状（含 `K=5, 6` fallback）；`T` 较大（如日常 `--prefill-chunk 128`）提供分片 `reconstruct`（限制单次临时显存 ≤ 64 MiB）接 `cublasGemmEx` 的稳健路径。
-  2. **剥离 PyTorch 与双重静态显存清理（死保 12GB 12MiB 余量）**：
+  2. **剥离 PyTorch 与三处全局静态状态清理（死保 12GB 余量与 Graph 捕获安全）**：
      - 移除全部 `ATen`/`c10` 依赖；仅实例化 `cb=2 (mul1)` 下 `K=2..6` 与 `h1..h3`。
-     - 保留每卡 ~4 MiB 的 `locks` 屏障数组；**必须同时移除 `exl3_devctx` 静态 16 MiB `ws` 以及 `exl3_gemv_int8.cu` 内部的静态 `GemvInt8Workspace gemv_ws`**，统一改为使用调用方从 NInfer `WorkspaceArena` 传入的瞬态缓冲！
+     - 保留每卡 ~4 MiB 的 `locks` 屏障数组；除移除 `exl3_devctx` 静态 16 MiB `ws` 外，**必须完整重构 `exl3_gemv_int8.cu:83-91` 中的三份文件级静态对象**（详见 [社区对照基准](EXL3_AMD_BENCHMARK_REF.md) §8.4）：
+       - ① `gemv_ws[MAX_DEVICES]`：改为由 `workspace_bytes(...)` 申报并从 NInfer `WorkspaceArena` 切分，严禁私自常驻显存；
+       - ② `gemv_attr_set[MAX_DEVICES]`：改为引擎加载期显式初始化函数一次性设置全部目标核的 `cudaFuncSetAttribute`；
+       - ③ `gemv_occ_cache[MAX_DEVICES]`：必须在 warmup 阶段对全部 `(T, K, N)` 组合预查询完毕，运行期及 `cudaStreamCaptureStatusActive` 图捕获期间严格只读（图捕获期触发 occupancy API 会直接导致 Graph 录制失败！）。
   3. **`BF16 <-> FP16` 零额外读写融合**：
      - 输入端改造 `had_hf_r_128_inner`（及 `int8` 核前置读取）：直接读 `__nv_bfloat16* x` → 寄存器 `float` 乘 `suh` + 128 维 FWHT → 写出 `half*` / 量化 `int8`；
      - 输出端 epilogue：`FP32` 累加乘 `svh` 后直接写回 `__nv_bfloat16* out`（同时支持 `beta=0` 覆盖与 `beta=1` 残差累加）。
-  4. **CUDA Graph 锁定与路由可观测性日志**：
+  4. **CUDA Graph 锁定、路由审计与内置 Trace 开关**：
      - 提供 `exl3_warmup_shape(...)` 在图捕获前完成核选择与 occupancy 缓存；若 Windows WDDM 下 `cudaLaunchCooperativeKernel` 进 `DecodeGraph` 受阻，自动切至 `int8_sq` 或拆分为独立 `had_r_128` + 普通 launch。
-     - **新增路由审计日志**：在 debug / warmup 模式下打印每一种形状 `(N, K, k2, M) -> 命中的具体 kernel 名称（如 gemv_int8_coop_h3 / gemv_int8_sq_k4 / gemm_k5）`，防止任何形状静默退化到慢路径。
+     - **路由审计日志与 `EXL3_INT8_GEMV_TRACE=1`**：在 warmup 模式下输出每一种形状 `(N, K, k2, M) -> 命中的具体 kernel 名称`，并保留上游 `EXL3_INT8_GEMV_TRACE=1` 逐次调用 stderr 追踪开关，便于单测与联调时一眼确认每层是否命中预期 `int8` 内核。
 - **独立验收判据（数值 + Graph + 带宽硬门禁）**：
   - **数值与 Graph**：使用从 `SCP_3.00bpw` / `SCP_4.00bpw` 导出的真实单层夹具（必测 `k2 = 5(2.5b), 6(3.0b), 7(3.5b), 8(4.0b), 10(5.0b)`），在 `T = 1, 4, 16, 128` 下与 Python `exllamav3` 对齐通过，且 100 次 `cudaGraphLaunch` 稳定无泄漏；
   - **带宽达标门禁（防慢路径漏网）**：单大矩阵层在 `T = 1` 时实测有效显存带宽 **必须 ≥ 显卡理论峰值带宽的 65%（目标 75%+，如 5060 Ti ≥ 291 GB/s、5070 Ti Laptop ≥ 437 GB/s）**；

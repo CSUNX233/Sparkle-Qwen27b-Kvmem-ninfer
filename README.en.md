@@ -211,7 +211,7 @@ request -> dsh Agent / tools -> cache guard -> NInfer engine
 | **Inspect the two engine patches** | [Predecessor fix](docs/DEFERRED_NEIGHBOR_FIX.md) · [Tool-envelope fix](docs/TOOL_ENVELOPE_FIX.md) |
 | **See sanitized data** | [`benchmarks/evidence/v1.1.0/`](benchmarks/evidence/v1.1.0/) · [`benchmarks/qualification/`](benchmarks/qualification/) |
 | **Build from source** | [Build guide](docs/BUILD.md) · [Modification scope](docs/MODIFICATIONS.md) |
-| **Upcoming R&D (RFC)** | [EXL3 + KVMem integration & task handoff (ZH)](docs/EXL3_KVMEM_RFC.md) |
+| **Upcoming R&D (RFC)** | [EXL3 + KVMem integration & task handoff (ZH)](docs/EXL3_KVMEM_RFC.md) · [Community EXL3 reference benchmark (ZH)](docs/EXL3_AMD_BENCHMARK_REF.md) |
 | **dsh plugins / Agent behavior** | [Integrations](integrations/README.md) |
 | **History** | [v1.0.0 query/execution layer](docs/RELEASE_NOTES.md) · [v0.1.5 C2.1](docs/C2P1_V014_PORT.md) |
 
