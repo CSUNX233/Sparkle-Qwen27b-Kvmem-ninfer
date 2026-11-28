@@ -27,6 +27,8 @@
 | EXL3 `SCP_5.00bpw` (H6) | ~15.1 GiB | 0.0022 | 1.3096 | 逼近官方 FP8 (`0.0026`) |
 
 > **指标方法论原则**：KLD 与 PPL 仅作为**“每 GiB 权重编码效率与版本选型”**的前置依据；最终面向用户的质量结论必须以 **GPQA / AIME / SWE 代码修复及本仓库 190K/218K 真实 Agent 任务得分相对 BF16 的差值**为准。
+>
+> **外部 C++ 引擎同构实证（Rulith 参考）**：[`rulith-dev/rulith-inference`](https://github.com/rulith-dev/rulith-inference)（及其 MIT 开源引擎分支 [`rulith-dev/llama.cpp`](https://github.com/rulith-dev/llama.cpp)）已验证将 `turboderp` 的 EXL3 权重 bit-for-bit 装入 C++ 自有二进制容器（[`Qwen3.8-Flash-Next-Rulith-EXL3-GGUF`](https://huggingface.co/Rulith/Qwen3.8-Flash-Next-Rulith-EXL3-GGUF)，自定义类型 ID 256+）的工程可行性——在同机同评测集下，`EXL3 4.05 bpw` 相比体积更大的 `UD-Q4_K_XL`（104.3 GB vs 111.3 GB）不仅 KLD 更低（`0.022` vs `0.024`、代码子集 KLD 低至 `0.004`），带 MTP 写代码吞吐还反超约 **20%**（`70.9` vs `58.8 tok/s`）。这为本项目在 NInfer 自有容器 `.ninfer` v3 中原生承载 EXL3 提供了直接的跨生态实证（可深度复用的底层设计见第 4 节 Task 2 与第 6 节）。
 
 ### 1.2 线上 `SCP_` 真实分片体积与半整数位宽（`half_k`）实测分布
 
@@ -156,10 +158,12 @@
      - 校验每个 `.trellis` 配套的 `<key>.mul1` (`I32`) 常量值等于 `codebook_mul1_mult` 且不存在 `<key>.mcg`，**并在写入 `.ninfer` 时剥离掉冗余 `.mul1` 标记张量**；
      - 校验 safetensors 文件 `data_offsets` 连续且未超出文件物理末尾（拦截半截下载或陈旧 `model.safetensors.index.json`）；
      - **关于 `suh/svh` 与 `out_scales: "auto"`**：源码已核实 `out_scales: "auto"` 仅为离线编译期记录，线上 `SCP_` 分片均已 1:1 显式存好 `F16` `.suh` 与 `.svh`（部分不加幅度缩放的层其 `.svh` 已在离线生成时写为 `±1.0`）。转换器须优先直读 `F16` `.suh/.svh`，同时兼容旧版 `I16` `.su/.sv` 解包，并在转换日志中明确打印实际读取形态。
-  3. **词表 `grouped_mse` 压缩 + 独立 MTP 头 + Sidecar Overlay 支持**：
+  3. **词表 `grouped_mse` 压缩 + `proposal/head` 必改防崩处理 + 独立 MTP 头 + Sidecar Overlay**：
      - 词表 `text/token_embedding` 默认采用 NInfer `grouped_mse` 量化为 `Q4`（`12gb` 预设，`~0.63 GiB`）或 `Q5`（`16gb` 预设，`~0.78 GiB`）；
+     - **【必改防崩项】`--proposal` 提案头禁止对 EXL3 `output_head` 直接按行切片**：核查本仓库 [`engine/tools/convert/proposal.py`](../engine/tools/convert/proposal.py)（第 68–79 行）可见，`add_proposal()` 默认对 `text/output_head` 调用 `gather_source(source, ids)` 抽取 131,072 个高频行。由于 EXL3 `trellis` 按 `[k/16, n/16, tile_u16]` 网格分块并带 128 维 Hadamard 耦合，**EXL3 目标头无法直接按行借出子集**（与 Rulith 踩坑结论 *"an EXL3 target cannot lend its head rows"* 完全一致）。`exl3_import.py` 在启用 `--proposal` 时，必须改为从基础 BF16 `lm_head` 源（或在转换期离线将 EXL3 `lm_head` 反量化为临时浮点矩阵）执行 `gather_source`，再用 NInfer `grouped_mse` 独立编码为 `Q4`（`~0.33 GiB`）或 `Q5` 存入 `proposal/head`！
      - **独立高精 MTP 头接口**：支持 `--source mtp=<path>` 单独指定更高位宽或混合精度 MTP 源（例如用 `SCP_5.00/6.00` 的 MTP 头或社区 `@HermiHg` 式混合精度 MTP 头替换默认 4.0b MTP，甚至将敏感 `mtp.fc` 指定为 NInfer `Q8`，仅花几十 MiB 显存拉高投机接受率）；
      - **Sidecar Overlay 机制**：支持 `--overlay <zz-*.safetensors>` 按文件名顺序覆盖同名层张量，无需重下或重建 15GB 分片即可做换头/局部提权实验。
+     - **纯 C++ 无 PyTorch 解包交叉参考**：编写 C++ `artifact` 测试夹具或离线 CPU 反量化校验时，除对照 Python `exllamav3` 外，亦可参考 MIT 开源的 [`rulith-dev/llama.cpp`](https://github.com/rulith-dev/llama.cpp) 中剥离了 PyTorch 的纯 C/C++ EXL3 `mul1` 元数据与解码实现。
 - **独立验收判据**：
   - Python writer → C++ `ninfer_artifact_materialization_test` 跨语言往返测试全绿（含整数 `k2=8` 与半整数 `k2=5, 7` 用例）；
   - 在 CPU 下成功打包 `SCP_3.00bpw`（`~9.98 GiB`）与 `SCP_4.00bpw`（`~13.11 GiB`）完整 `.ninfer` v3 制品。
@@ -213,7 +217,23 @@
 
 ---
 
-## 5. 参与方式与认领约定
+## 5. 二期深度演进储备（借鉴 `rulith-inference` 已验证的工程机制）
+
+在完成上述 Task 1–5 主线合龙后，[`rulith-dev/rulith-inference`](https://github.com/rulith-dev/rulith-inference)（MIT）在实战中已经跑通并给出量化收益的以下 4 项机制，非常适合作为本仓库的二期进阶优化点：
+
+1. **Rank-512 低秩预评分草稿头（替代 131K 行 `proposal/head`，省显存 + 提接受率）**：
+   - 现状：NInfer 当前 `proposal/head` 截取 131,072 行（`Q4` 约 `330 MiB`），每步草稿仍需扫半张大词表，且冷僻词可能漏出候选集。
+   - 借鉴方案：Rulith（`0.4.6` `lr512-ownhead`）用约 `135 MB` 的 **Rank-512 低秩全词表预评分头**先筛出 Top-512 候选（中英文及未拟合对话下模型真实 Top-1 命中率达 **99.9%–100%**），不仅比传统裁剪头**再省约 `200 MiB` 显存**，而且采样解码接受率与净速度提升 **+3.6% ~ +4.9%**。
+2. **流式词表的同队列 Kernel Zero-Copy 读取（彻底归零 `embed_tokens` 显存且不破 Graph）**：
+   - 当后续为 16GB 卡冲击定制 `SCP_4.30bpw` 或 `130K+ DeviceKV`、需将 `embed_tokens`（0.63–0.78 GiB）移入锁页系统内存（Pinned Host RAM）按行读取时，不要使用独立异步 `cudaMemcpyAsync`（易引入 `~0.3 ms` DMA 调度延迟及流尾同步竞态），而是借鉴 Rulith `0.6.7/0.6.8` 的做法：**由同一 CUDA Stream 上的轻量级 kernel 直接通过 zero-copy 指针抓取当前 token 行**，天然兼容 `DecodeGraph` 且零同步竞态。
+3. **双路并发（`kvmem-dual-lane`）自适应草稿步数与等长对齐**：
+   - 在多会话并发解码时，温度采样下接受率低于贪婪解码，且不等长草稿易触发多次验证 pass；借鉴其并发度自适应策略（单路 `draft=3`、双路采样自动收紧为 `draft=2` 并强制同批等长草稿），可直接反哺本仓库 `kvmem-dual-lane` 分支。
+4. **面向多子 Agent 的分支点 GDN 状态检查点保留**：
+   - NInfer 目前按固定间距（`--long-anchor-spacing 49152`）打长锚点；后续针对 `dsh` 多子任务共享长系统提示词或编辑最后一条用户消息重发的场景，可借鉴在 **System Prompt 末尾与最后一条 User 消息起点** 固定钉住 GDN 循环状态检查点，避免因固定步长淘汰导致重算几千 token。
+
+---
+
+## 6. 参与方式与认领约定
 
 1. 认领任一 Task 前请先在 Issue / 交流群声明对应编号（**Task 1 / Task 2 / Task 3 / Task 4**），避免重复开发。
 2. 若使用 Coding Agent（Claude Code / Codex / Antigravity 等）辅助开发，请将本文对应 Task 小节连同 [`AGENTS.md`](../AGENTS.md) 与 [`op-development.md`](../engine/docs/maintainer/op-development.md) 一并作为上下文输入，并在提交 PR 时附上本机实际跑通的 `ctest` 输出、路由日志与带宽测试记录。
