@@ -211,6 +211,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 `
 | **核对两个引擎补丁** | [前邻页修复](docs/DEFERRED_NEIGHBOR_FIX.md) · [工具外壳修复](docs/TOOL_ENVELOPE_FIX.md) |
 | **看原始/脱敏数据** | [`benchmarks/evidence/v1.1.0/`](benchmarks/evidence/v1.1.0/) · [`benchmarks/qualification/`](benchmarks/qualification/) |
 | **自己编译** | [编译说明](docs/BUILD.md) · [修改范围](docs/MODIFICATIONS.md) |
+| **参与后续研发（RFC）** | [EXL3 + KVMem 集成架构与协作任务单](docs/EXL3_KVMEM_RFC.md) |
 | **dsh 插件 / Agent 行为** | [集成说明](integrations/README.md) |
 | **历史版本** | [v1.0.0 查询层与执行层](docs/RELEASE_NOTES.md) · [v0.1.5 C2.1](docs/C2P1_V014_PORT.md) |
 
