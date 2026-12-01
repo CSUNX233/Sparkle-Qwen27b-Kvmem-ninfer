@@ -1,4 +1,9 @@
-param([Parameter(Mandatory=$true)][string]$ModelPath, [switch]$SkipDsh, [switch]$Offline)
+param(
+    [Parameter(Mandatory=$true)][string]$ModelPath,
+    [ValidateSet('12gb','12gb-extended','16gb','16gb-extended')][string]$Preset,
+    [switch]$SkipDsh,
+    [switch]$Offline
+)
 . (Join-Path $PSScriptRoot 'scripts/common.ps1')
 Initialize-LocalEnvironment
 if ($Offline) {
@@ -27,6 +32,7 @@ $configFile = Join-Path $PSScriptRoot 'config/local.json'
 if (Test-Path -LiteralPath $configFile) { $config = Read-LocalConfig } else {
     $config = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config/example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 }
+if ($Preset) { Apply-PoolPreset $config $Preset }
 $config.ModelPath = $model
 Write-LocalJson $configFile $config
 $help = & (Join-Path $engineDir 'ninfer-serve.exe') --help 2>&1

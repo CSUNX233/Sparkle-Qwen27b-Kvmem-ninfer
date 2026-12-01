@@ -35,6 +35,29 @@ function Write-LocalJson([string]$Path, $Value) {
     [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $Value -Depth 15), (New-Object Text.UTF8Encoding($false)))
 }
 
+function Get-PoolPresetSpec([string]$Preset) {
+    switch ($Preset) {
+        'default' { return @{ DeviceKV = 36864; SinkTokens = 12288; RecentTokens = 19456; RetrieveTokens = 3840; KVDType = 'rk4v4' } }
+        '12gb' { return @{ DeviceKV = 36864; SinkTokens = 12288; RecentTokens = 19456; RetrieveTokens = 3840; KVDType = 'rk4v4' } }
+        'small' { return @{ DeviceKV = 34560; SinkTokens = 12288; RecentTokens = 19456; RetrieveTokens = 1536 } }
+        '12gb-extended' { return @{ DeviceKV = 39168; SinkTokens = 12288; RecentTokens = 19456; RetrieveTokens = 6144; KVDType = 'rk4v4' } }
+        '16gb' { return @{ DeviceKV = 81920; SinkTokens = 12288; RecentTokens = 51200; RetrieveTokens = 16384; KVDType = 'rk4v4' } }
+        '16gb-extended' { return @{ DeviceKV = 98304; SinkTokens = 16384; RecentTokens = 63488; RetrieveTokens = 16384; KVDType = 'rk4v4' } }
+        default { throw ('Unknown pool preset: ' + $Preset) }
+    }
+}
+
+function Apply-PoolPreset($Config, [string]$Preset) {
+    $spec = Get-PoolPresetSpec $Preset
+    $Config | Add-Member -NotePropertyName DeviceKV -NotePropertyValue ([int]$spec.DeviceKV) -Force
+    $Config | Add-Member -NotePropertyName SinkTokens -NotePropertyValue ([int]$spec.SinkTokens) -Force
+    $Config | Add-Member -NotePropertyName RecentTokens -NotePropertyValue ([int]$spec.RecentTokens) -Force
+    $Config | Add-Member -NotePropertyName RetrieveTokens -NotePropertyValue ([int]$spec.RetrieveTokens) -Force
+    if ($spec.ContainsKey('KVDType')) {
+        $Config | Add-Member -NotePropertyName KVDType -NotePropertyValue ([string]$spec.KVDType) -Force
+    }
+}
+
 function Enter-LaunchMutex {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:ProjectRoot.ToLowerInvariant()))).Replace('-','').Substring(0,24) }

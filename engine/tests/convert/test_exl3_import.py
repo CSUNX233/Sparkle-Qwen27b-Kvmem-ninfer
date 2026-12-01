@@ -19,6 +19,8 @@ from tools.artifact.schema import TensorObject, TensorSpec, binding_parts
 from tools.artifact.tensor_output import TensorOutput
 from tools.artifact.writer import ArtifactWriter
 from tools.convert.exl3_import import (
+    PRESET_EMBED_FORMAT,
+    SUPPORTED_EMBED_FORMATS,
     _AddRecord,
     _align_config_to_disk,
     _split_qkv_assignments,
@@ -642,10 +644,20 @@ def test_synthetic_end_to_end_12gb_16gb_mtp_proposal_and_cli(tmp_path):
     assert proc.returncode == 0, proc.stderr
     with Artifact(out_cli) as art:
         emb_id = binding_parts(art.directory.bindings["text/token_embedding"], art.by_id)[0][0]
-        assert art.object(emb_id).format == "q5_g64_fp16"
+        assert art.object(emb_id).format == "q6_g64_fp16"
         down_id = binding_parts(art.directory.bindings["text/layers/0/mlp/down"], art.by_id)[0][0]
         assert art.object(down_id).format == "exl3_mul1_k2_10"  # upgraded by overlay!
         assert "proposal/head" in art.directory.bindings
+
+    # 3. Unsupported embedding format (such as q5_g64_fp16) must fail fast at convert time.
+    with pytest.raises(ValueError, match="ops::embedding"):
+        convert_checkpoint(
+            ckpt,
+            tmp_path / "bad_embed.ninfer",
+            embed_format="q5_g64_fp16",
+            components=("text",),
+            device="cpu",
+        )
 
 
 def test_discover_unregistered_and_vision_helpers(tmp_path):
@@ -703,3 +715,11 @@ def test_discover_unregistered_and_vision_helpers(tmp_path):
         )
         assert windows_for(_AddRecord("proj", (16, 128), 0, None, False, store), info) is None
         assert windows_for(_AddRecord("proj", (128, 128), 16 * 128, None, False, store), info) is None
+
+
+def test_embed_format_presets_and_validation():
+    assert PRESET_EMBED_FORMAT["12gb"] == "q4_g64_fp16"
+    assert PRESET_EMBED_FORMAT["16gb"] == "q6_g64_fp16"
+    assert PRESET_EMBED_FORMAT["bf16"] == "bf16"
+    assert set(PRESET_EMBED_FORMAT.values()).issubset(SUPPORTED_EMBED_FORMATS)
+    assert "q5_g64_fp16" not in SUPPORTED_EMBED_FORMATS

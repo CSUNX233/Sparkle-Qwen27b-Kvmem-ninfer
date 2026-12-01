@@ -121,6 +121,10 @@ SingleProjectionWeight single(std::span<const WeightInput> inputs) {
         if (divisor == 0) { divisor = 1.0F; }
     }
     SingleProjectionWeight result{native_weight(view, divisor), policy, common_signs(inputs)};
+    if (is_exl3(result.weight.qtype)) {
+        require(result.hadamard_signs.data == nullptr,
+                "EXL3 weight must not carry hadamard_signs");
+    }
     const Tensor& columns = inputs.front().input_columns;
     for (const auto& input : inputs) {
         require(input.input_columns.data == columns.data,

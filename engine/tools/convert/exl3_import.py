@@ -51,9 +51,12 @@ MIN_EXL3_VERSION = (1, 6, 6)
 
 PRESET_EMBED_FORMAT = {
     "12gb": "q4_g64_fp16",
-    "16gb": "q5_g64_fp16",
+    "16gb": "q6_g64_fp16",
     "bf16": "bf16",
 }
+
+# Embedding formats implemented by NInfer's ops::embedding gather kernels.
+SUPPORTED_EMBED_FORMATS = frozenset(("bf16", "q4_g64_fp16", "q6_g64_fp16", "q8_g32_fp16"))
 
 
 @dataclass(frozen=True)
@@ -569,7 +572,7 @@ def apply_exl3(
     modules: Mapping[str, Exl3ModuleInfo],
     store: SafetensorsSource,
     *,
-    embed_format: str = "q5_g64_fp16",
+    embed_format: str = "q6_g64_fp16",
     mtp_store: SafetensorsSource | None = None,
     mtp_modules: Mapping[str, Exl3ModuleInfo] | None = None,
     mtp_fc_format: str | None = None,
@@ -584,14 +587,15 @@ def apply_exl3(
     base_coverage: dict[str, list[tuple[str, tuple[tuple[int, int], ...]]]] = {}
     mtp_coverage: dict[str, list[tuple[str, tuple[tuple[int, int], ...]]]] = {}
 
-    # 1. Assign text/token_embedding compression (Q4 for 12GB, Q5 for 16GB, or BF16).
-    if "text/token_embedding" in model.parameters and embed_format != "bf16":
-        spec = get_format(embed_format)
-        if not isinstance(spec, QuantFormat):
+    # 1. Assign text/token_embedding compression (Q4 for 12GB, Q6 for 16GB, or BF16).
+    if "text/token_embedding" in model.parameters:
+        if embed_format not in SUPPORTED_EMBED_FORMATS:
+            supported = ", ".join(sorted(SUPPORTED_EMBED_FORMATS))
             raise ValueError(
-                f"embed_format must be 'bf16' or a grouped QuantFormat, got {embed_format!r}"
+                f"embed_format must be supported by ops::embedding ({supported}), got {embed_format!r}"
             )
-        recipe.assign("text/token_embedding", format=embed_format, method="grouped_mse")
+        if embed_format != "bf16":
+            recipe.assign("text/token_embedding", format=embed_format, method="grouped_mse")
 
     # 2. Assign EXL3 windows per logical parameter (matching the store that built each param).
     for name in model.parameters:
@@ -807,8 +811,8 @@ def _make_recipe(embed_format: str):
 RECIPES = {
     "exl3_12gb": _make_recipe("q4_g64_fp16"),
     "qwen3_8_27b_exl3_12gb": _make_recipe("q4_g64_fp16"),
-    "exl3_16gb": _make_recipe("q5_g64_fp16"),
-    "qwen3_8_27b_exl3_16gb": _make_recipe("q5_g64_fp16"),
+    "exl3_16gb": _make_recipe("q6_g64_fp16"),
+    "qwen3_8_27b_exl3_16gb": _make_recipe("q6_g64_fp16"),
     "exl3_bf16_embed": _make_recipe("bf16"),
 }
 
@@ -981,12 +985,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--preset",
         choices=("12gb", "16gb", "bf16"),
         default="16gb",
-        help="embedding compression preset: 12gb=Q4, 16gb=Q5, bf16=raw (default: 16gb)",
+        help="embedding compression preset: 12gb=Q4, 16gb=Q6, bf16=raw (default: 16gb)",
     )
     parser.add_argument(
         "--embed-format",
         default=None,
-        help="override text/token_embedding format (e.g. q4_g64_fp16, q5_g64_fp16, bf16)",
+        help="override text/token_embedding format (bf16, q4_g64_fp16, q6_g64_fp16, q8_g32_fp16)",
     )
     parser.add_argument(
         "--components",

@@ -1,8 +1,10 @@
 // ninfer::ops - causal_conv1d wrapper: public api validation and launcher dispatch.
 #include "ninfer/ops/causal_conv1d_silu.h"
 
+#include "ops/gdn_input_proj/gdn_projected_conv.h" // detail::gdn_projected_conv_*_launch
 #include "ops/launcher/causal_conv1d.h" // detail::causal_conv1d_*_launch
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -376,6 +378,170 @@ void causal_conv1d_silu_snapshot(const Tensor& x, const Tensor& weight, Tensor& 
     require_metadata_accessible(snapshot_base_slots, "snapshot_base_slots");
     detail::causal_conv1d_snapshot_launch(x, weight, conv_states, valid_columns,
                                           initial_state_slots, snapshot_base_slots, out, stream);
+}
+
+void causal_conv1d_silu_snapshot_split(const Tensor& x, const Tensor& weight, Tensor& conv_states,
+                                       const Tensor& valid_columns,
+                                       const Tensor& initial_state_slots,
+                                       const Tensor& snapshot_base_slots, Tensor& out0,
+                                       Tensor& out1, Tensor& out2, cudaStream_t stream) {
+    const bool masked = valid_columns.data != nullptr;
+    if (x.dtype != DType::BF16 || weight.dtype != DType::BF16 || conv_states.dtype != DType::BF16 ||
+        out0.dtype != DType::BF16 || out1.dtype != DType::BF16 || out2.dtype != DType::BF16) {
+        throw std::invalid_argument(
+            "causal_conv1d_snapshot_split: x/weight/conv_states/outputs must be BF16");
+    }
+    if (initial_state_slots.dtype != DType::I32 || snapshot_base_slots.dtype != DType::I32 ||
+        (masked && valid_columns.dtype != DType::I32)) {
+        throw std::invalid_argument("causal_conv1d_snapshot_split: selectors must be I32");
+    }
+
+    const std::int64_t n = numel_allow_zero(x, "x");
+    (void)numel_allow_zero(weight, "weight");
+    (void)numel_allow_zero(conv_states, "conv_states");
+    if (masked) { (void)numel_allow_zero(valid_columns, "valid_columns"); }
+    (void)numel_allow_zero(initial_state_slots, "initial_state_slots");
+    (void)numel_allow_zero(snapshot_base_slots, "snapshot_base_slots");
+    (void)numel_allow_zero(out0, "out0");
+    (void)numel_allow_zero(out1, "out1");
+    (void)numel_allow_zero(out2, "out2");
+
+    require_snapshot_x_shape(x);
+    const std::int32_t width = x.ne[1];
+    const std::int32_t batch = x.ne[2];
+    const bool valid_profile =
+        (x.ne[0] == 10240 && out0.ne[0] == 2048 && out1.ne[0] == 2048 && out2.ne[0] == 6144) ||
+        (x.ne[0] == 8192 && out0.ne[0] == 2048 && out1.ne[0] == 2048 && out2.ne[0] == 4096);
+    if (!valid_profile) {
+        throw std::invalid_argument(
+            "causal_conv1d_snapshot_split: unregistered split channel profile");
+    }
+    for (const Tensor* out : {&out0, &out1, &out2}) {
+        if (out->ne[1] != width || out->ne[2] != batch || out->ne[3] != 1) {
+            throw std::invalid_argument(
+                "causal_conv1d_snapshot_split: split output width/batch must match x");
+        }
+    }
+    require_weight_shape(weight, x.ne[0]);
+    require_snapshot_state_shape(conv_states, x.ne[0], width, batch);
+    if (masked) { require_selector_shape(valid_columns, batch, "valid_columns"); }
+    require_selector_shape(initial_state_slots, batch, "initial_state_slots");
+    require_selector_shape(snapshot_base_slots, batch, "snapshot_base_slots");
+    if (n == 0) { return; }
+
+    require_accessible(x, "x");
+    require_accessible(weight, "weight");
+    require_accessible(conv_states, "conv_states");
+    require_accessible(out0, "out0");
+    require_accessible(out1, "out1");
+    require_accessible(out2, "out2");
+    if (masked) { require_metadata_accessible(valid_columns, "valid_columns"); }
+    require_metadata_accessible(initial_state_slots, "initial_state_slots");
+    require_metadata_accessible(snapshot_base_slots, "snapshot_base_slots");
+
+    const std::array<const Tensor*, 9> operands{&x,
+                                                &weight,
+                                                &conv_states,
+                                                &valid_columns,
+                                                &initial_state_slots,
+                                                &snapshot_base_slots,
+                                                &out0,
+                                                &out1,
+                                                &out2};
+    for (std::size_t i = 0; i < operands.size(); ++i) {
+        if (operands[i]->data == nullptr) { continue; }
+        for (std::size_t j = i + 1; j < operands.size(); ++j) {
+            const bool shared_selectors =
+                operands[i] == &initial_state_slots && operands[j] == &snapshot_base_slots;
+            if (!shared_selectors && operands[j]->data != nullptr &&
+                overlaps(*operands[i], *operands[j])) {
+                throw std::invalid_argument(
+                    "causal_conv1d_snapshot_split: operands must not overlap");
+            }
+        }
+    }
+
+    detail::gdn_projected_conv_snapshot_launch(x, weight, conv_states, valid_columns,
+                                               initial_state_slots, snapshot_base_slots, out0, out1,
+                                               out2, stream);
+}
+
+void causal_conv1d_silu_record_split(const Tensor& x, const Tensor& weight,
+                                     const Tensor& conv_states, const Tensor& valid_columns,
+                                     const Tensor& initial_state_slots, Tensor& out0, Tensor& out1,
+                                     Tensor& out2, cudaStream_t stream) {
+    const bool masked = valid_columns.data != nullptr;
+    if (x.dtype != DType::BF16 || weight.dtype != DType::BF16 || conv_states.dtype != DType::BF16 ||
+        out0.dtype != DType::BF16 || out1.dtype != DType::BF16 || out2.dtype != DType::BF16) {
+        throw std::invalid_argument(
+            "causal_conv1d_record_split: x/weight/conv_states/outputs must be BF16");
+    }
+    if (initial_state_slots.dtype != DType::I32 || (masked && valid_columns.dtype != DType::I32)) {
+        throw std::invalid_argument("causal_conv1d_record_split: selectors must be I32");
+    }
+
+    const std::int64_t n = numel_allow_zero(x, "x");
+    (void)numel_allow_zero(weight, "weight");
+    (void)numel_allow_zero(conv_states, "conv_states");
+    if (masked) { (void)numel_allow_zero(valid_columns, "valid_columns"); }
+    (void)numel_allow_zero(initial_state_slots, "initial_state_slots");
+    (void)numel_allow_zero(out0, "out0");
+    (void)numel_allow_zero(out1, "out1");
+    (void)numel_allow_zero(out2, "out2");
+
+    constexpr std::int32_t kMaximumBatch = 8;
+    constexpr std::int32_t kMaximumWidth = 64;
+    const std::int32_t width             = x.ne[1];
+    const std::int32_t batch             = x.ne[2];
+    if (x.ne[0] <= 0 || width <= 0 || width > kMaximumWidth || batch <= 0 ||
+        batch > kMaximumBatch || x.ne[3] != 1 || (batch > 1 && width > 16)) {
+        throw std::invalid_argument("causal_conv1d_record_split: unsupported [C,W,B] shape");
+    }
+    const bool valid_profile =
+        (x.ne[0] == 10240 && out0.ne[0] == 2048 && out1.ne[0] == 2048 && out2.ne[0] == 6144) ||
+        (x.ne[0] == 8192 && out0.ne[0] == 2048 && out1.ne[0] == 2048 && out2.ne[0] == 4096);
+    if (!valid_profile) {
+        throw std::invalid_argument(
+            "causal_conv1d_record_split: unregistered split channel profile");
+    }
+    for (const Tensor* out : {&out0, &out1, &out2}) {
+        if (out->ne[1] != width || out->ne[2] != batch || out->ne[3] != 1) {
+            throw std::invalid_argument(
+                "causal_conv1d_record_split: split output width/batch must match x");
+        }
+    }
+    require_weight_shape(weight, x.ne[0]);
+    if (conv_states.ne[0] != x.ne[0] || conv_states.ne[1] != 3 || conv_states.ne[2] <= 0 ||
+        conv_states.ne[3] != 1) {
+        throw std::invalid_argument(
+            "causal_conv1d_record_split: conv_states must have shape [C,3,S] with S>=1");
+    }
+    if (masked) { require_selector_shape(valid_columns, batch, "valid_columns"); }
+    require_selector_shape(initial_state_slots, batch, "initial_state_slots");
+    if (n == 0) { return; }
+
+    require_accessible(x, "x");
+    require_accessible(weight, "weight");
+    require_accessible(conv_states, "conv_states");
+    require_accessible(out0, "out0");
+    require_accessible(out1, "out1");
+    require_accessible(out2, "out2");
+    if (masked) { require_metadata_accessible(valid_columns, "valid_columns"); }
+    require_metadata_accessible(initial_state_slots, "initial_state_slots");
+
+    const std::array<const Tensor*, 8> operands{
+        &x, &weight, &conv_states, &valid_columns, &initial_state_slots, &out0, &out1, &out2};
+    for (std::size_t i = 0; i < operands.size(); ++i) {
+        if (operands[i]->data == nullptr) { continue; }
+        for (std::size_t j = i + 1; j < operands.size(); ++j) {
+            if (operands[j]->data != nullptr && overlaps(*operands[i], *operands[j])) {
+                throw std::invalid_argument("causal_conv1d_record_split: operands must not overlap");
+            }
+        }
+    }
+
+    detail::gdn_projected_conv_record_launch(x, weight, conv_states, valid_columns,
+                                             initial_state_slots, out0, out1, out2, stream);
 }
 
 } // namespace ninfer::ops
