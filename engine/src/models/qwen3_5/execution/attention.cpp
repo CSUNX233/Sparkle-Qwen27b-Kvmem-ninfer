@@ -3,6 +3,7 @@
 #include "models/qwen3_5/execution/rotation.h"
 
 #include "ninfer/ops/attn_input_proj.h"
+#include "ninfer/ops/linear.h"
 #include "ninfer/ops/rmsnorm.h"
 #include "ninfer/ops/rmsnorm_rope.h"
 #include "ninfer/ops/rope.h"
@@ -11,11 +12,14 @@
 #include "ops/kvmem/kvmem_score.h"
 #include "ops/kvmem/raw_k_harvest.h"
 #include "ops/kvmem/raw_k_shadow.h"
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
+#include <utility>
 
 namespace ninfer::models::qwen3_5::execution {
 namespace {
@@ -56,6 +60,15 @@ std::size_t attention_projection_workspace_bytes(const AttentionParameters& para
         throw std::invalid_argument("attention projection: invalid column interval");
     }
     const Tensor& signs = projection_signs(parameters.projection);
+    if (const auto* sep = std::get_if<SeparateAttentionProjection>(&parameters.projection)) {
+        const auto cap = [&](const LinearParameters& p) {
+            return ops::linear_workspace_capacity_bytes(p.weight.qtype, p.weight.n, p.weight.k,
+                                                        p.policy, first, last);
+        };
+        const std::size_t inner =
+            std::max({cap(sep->query), cap(sep->key), cap(sep->gate), cap(sep->value)});
+        return rotated_workspace_bytes(signs, sep->query.weight.k, last, inner);
+    }
     if (const auto* gguf = std::get_if<ops::GgufProjectionWeights>(&parameters.projection)) {
         return rotated_workspace_bytes(
             signs, gguf->parts.front().weight.k, last,
@@ -81,7 +94,18 @@ void attention_projection(const Tensor& hidden, const AttentionParameters& param
     auto scope = workspace.scope();
     const Tensor x =
         rotated_input(hidden, projection_signs(parameters.projection), workspace, stream, basis);
-    if (const auto* gguf = std::get_if<ops::GgufProjectionWeights>(&parameters.projection)) {
+    if (const auto* sep = std::get_if<SeparateAttentionProjection>(&parameters.projection)) {
+        const std::array<std::pair<const LinearParameters*, Tensor*>, 4> parts{{
+            {&sep->query, &query},
+            {&sep->gate, &gate},
+            {&sep->key, &key},
+            {&sep->value, &value},
+        }};
+        for (const auto& [weight, output] : parts) {
+            auto call = workspace.scope();
+            ops::linear(x, weight->weight, *output, weight->policy, workspace, stream);
+        }
+    } else if (const auto* gguf = std::get_if<ops::GgufProjectionWeights>(&parameters.projection)) {
         ops::attn_input_proj(x, *gguf, query, gate, key, value, workspace, stream);
     } else if (const auto* pair =
                    std::get_if<ops::PairedProjectionWeights>(&parameters.projection)) {

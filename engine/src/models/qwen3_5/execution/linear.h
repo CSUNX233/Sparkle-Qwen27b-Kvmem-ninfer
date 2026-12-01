@@ -6,7 +6,27 @@
 #include "ninfer/ops/linear_add.h"
 #include "ninfer/ops/linear_swiglu.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace ninfer {
+class DeviceContext;
+}
+
 namespace ninfer::models::qwen3_5::execution {
+
+struct Exl3WarmupSummary {
+    std::size_t warmed_weights = 0;
+    std::size_t unique_shapes  = 0;
+};
+
+// Pre-warms every EXL3 linear/linear_add weight in `parameters` across `widths` before CUDA Graph
+// capture or first inference, locking launch plans and emitting a deduplicated route audit log.
+Exl3WarmupSummary warmup_exl3_parameters(const Parameters& parameters,
+                                         std::span<const std::int32_t> widths,
+                                         const DeviceContext* device = nullptr,
+                                         bool log_routes             = true);
 
 inline void project(const Tensor& input, const LinearParameters& p, Tensor& output,
                     WorkspaceArena& workspace, cudaStream_t stream,

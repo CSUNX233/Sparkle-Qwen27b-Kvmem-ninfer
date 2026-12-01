@@ -1,0 +1,237 @@
+{
+  "generated": "2026-12-01",
+  "scope": "Sanitized RFC Task 5 16GB / 16GB-extended real-model validation aggregates on Qwen3.8-27B EXL3 SCP_4.00bpw (q6_g64_fp16 token_embedding). Private paths, prompts and logs are omitted.",
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 3080 20GB (Ampere sm_86, 68 SM, 760 GB/s HBM peak)",
+    "os": "Windows x64 (WDDM)",
+    "model": "Qwen3.8-27B EXL3 SCP_4.00bpw (mul1, text+mtp, q6_g64_fp16 embedding, 13.3 GiB payload: 522 EXL3 objects across k2=5,6,7,8,10 + 96 FP32 + 312 BF16)",
+    "preset_16gb": {
+      "MaxContext": 262144,
+      "DeviceKV": 81920,
+      "SinkTokens": 12288,
+      "RecentTokens": 51200,
+      "RetrieveTokens": 16384,
+      "HostKVMiB": 7168,
+      "KVDType": "rk4v4",
+      "GDN": "FP32",
+      "OverlapPredecessor": true,
+      "CudaGraphAllowanceMiB": 128
+    },
+    "preset_16gb_extended": {
+      "MaxContext": 262144,
+      "DeviceKV": 98304,
+      "SinkTokens": 16384,
+      "RecentTokens": 63488,
+      "RetrieveTokens": 16384,
+      "HostKVMiB": 7168,
+      "KVDType": "rk4v4",
+      "GDN": "FP32",
+      "OverlapPredecessor": true,
+      "PrefillChunk": 256,
+      "CudaGraphAllowanceMiB": 128
+    }
+  },
+  "phase_a_int8_and_mtp_sweep_short": {
+    "fixture": "benchmarks/run.py --mode short (warmup + prose-0/1 768 tok + code-0/1 1024 tok, temp=0, seed=1234, reasoning_effort=none, prefill_chunk=128)",
+    "runs": [
+      {
+        "name": "mode0_mtp3",
+        "int8_mode": 0,
+        "draft_tokens": 3,
+        "prose_mean_tps": 64.10,
+        "code_mean_tps": 84.47,
+        "agg_decode_tps": 74.43,
+        "prose_mtp_acc_pct": 49.5,
+        "code_spec_acc_pct": 75.4,
+        "cuda_graph_mib": 104.0,
+        "whole_gpu_peak_mib": 15745
+      },
+      {
+        "name": "mode1_mtp3",
+        "int8_mode": 1,
+        "draft_tokens": 3,
+        "prose_mean_tps": 64.08,
+        "code_mean_tps": 84.47,
+        "agg_decode_tps": 74.41,
+        "prose_mtp_acc_pct": 49.5,
+        "code_spec_acc_pct": 75.55,
+        "cuda_graph_mib": 104.0,
+        "whole_gpu_peak_mib": 15743
+      },
+      {
+        "name": "mode2_mtp3",
+        "int8_mode": 2,
+        "draft_tokens": 3,
+        "prose_mean_tps": 64.53,
+        "code_mean_tps": 84.53,
+        "agg_decode_tps": 74.70,
+        "prose_mtp_acc_pct": 49.8,
+        "code_spec_acc_pct": 75.05,
+        "cuda_graph_mib": 104.0,
+        "whole_gpu_peak_mib": 15743
+      },
+      {
+        "name": "mode1_mtp_off",
+        "int8_mode": 1,
+        "draft_tokens": 0,
+        "prose_mean_tps": 37.61,
+        "code_mean_tps": 37.51,
+        "agg_decode_tps": 37.59,
+        "prose_mtp_acc_pct": null,
+        "code_spec_acc_pct": null,
+        "whole_gpu_peak_mib": 15319
+      },
+      {
+        "name": "mode1_mtp2",
+        "int8_mode": 1,
+        "draft_tokens": 2,
+        "prose_mean_tps": 60.73,
+        "code_mean_tps": 70.84,
+        "agg_decode_tps": 66.19,
+        "prose_mtp_acc_pct": 62.3,
+        "code_spec_acc_pct": 80.1,
+        "cuda_graph_mib": 104.0,
+        "whole_gpu_peak_mib": 15743
+      },
+      {
+        "name": "mode1_mtp4",
+        "int8_mode": 1,
+        "draft_tokens": 4,
+        "prose_mean_tps": 62.98,
+        "code_mean_tps": 86.66,
+        "agg_decode_tps": 74.72,
+        "prose_mtp_acc_pct": 40.9,
+        "code_spec_acc_pct": 64.7,
+        "cuda_graph_mib": 104.0,
+        "whole_gpu_peak_mib": 15743
+      },
+      {
+        "name": "mode1_mtp5",
+        "int8_mode": 1,
+        "draft_tokens": 5,
+        "prose_mean_tps": 61.10,
+        "code_mean_tps": 85.95,
+        "agg_decode_tps": 73.28,
+        "prose_mtp_acc_pct": 34.1,
+        "code_spec_acc_pct": 55.2,
+        "cuda_graph_mib": 104.0,
+        "whole_gpu_peak_mib": 15743
+      }
+    ],
+    "mtp3_mode0_1_2_greedy_agreement": {
+      "prose_0_exact_match": true,
+      "prose_0_chars": 3902,
+      "code_0_exact_match": true,
+      "code_0_chars": 4714
+    }
+  },
+  "phase_a2_m1_pure_decode": {
+    "note": "MTP off so every forward step of all 64 layers hits the M=1 kernel path on sm_86",
+    "runs": [
+      { "int8_mode": 0, "decode_tps": 32.02, "tokens": 211, "ms": 6558.6, "speedup_vs_mode0_pct": 0.0 },
+      { "int8_mode": 1, "decode_tps": 38.24, "tokens": 202, "ms": 5256.0, "speedup_vs_mode0_pct": 19.43 },
+      { "int8_mode": 2, "decode_tps": 42.38, "tokens": 199, "ms": 4672.6, "speedup_vs_mode0_pct": 32.35 }
+    ]
+  },
+  "phase_a2_prefill_chunk_sweep": {
+    "prompt_tokens": 4423,
+    "runs": [
+      { "prefill_chunk": 128, "prompt_tps": 423.53, "prompt_ms": 10443.3, "decode_tps": 74.60, "whole_gpu_peak_mib": 15743, "speedup_vs_128": 1.00 },
+      { "prefill_chunk": 256, "prompt_tps": 583.29, "prompt_ms": 7582.9, "decode_tps": 73.76, "whole_gpu_peak_mib": 15765, "speedup_vs_128": 1.38 },
+      { "prefill_chunk": 512, "prompt_tps": 802.94, "prompt_ms": 5508.5, "decode_tps": 74.52, "whole_gpu_peak_mib": 15825, "speedup_vs_128": 1.90 }
+    ],
+    "xhigh_smoke": {
+      "math_12347x891_exact": true,
+      "structured_read_file_tool_call": true
+    }
+  },
+  "phase_b_long_and_agent_16gb": {
+    "config": "16gb preset (81920/16384 rk4v4, GDN FP32, MTP3, int8_mode=1, prefill_chunk=512, cuda_graph_allowance=128 MiB)",
+    "long_62k": {
+      "prompt_tokens": 62002,
+      "cold_prefill_tps": 731.29,
+      "cold_prefill_s": 84.78,
+      "cold_decode_tps": 56.66,
+      "warm_cached_tokens": 61995,
+      "warm_ttft_ms": 200.0,
+      "warm_decode_tps": 56.68,
+      "recall_3_of_3": true,
+      "recall_ttft_ms": 643.5,
+      "recall_decode_tps": 83.18
+    },
+    "agent_85k_cross_pool": {
+      "initial_prompt_tokens": 62346,
+      "long_gen_tokens": 22528,
+      "long_gen_total_tokens": 84874,
+      "long_gen_prefill_tps": 722.08,
+      "tool_call_prompt_tokens": 84925,
+      "tool_call_cached_tokens": 84873,
+      "tool_call_ttft_ms": 968.9,
+      "tool_call_decode_tps": 81.54,
+      "tool_result_and_3_followups_4_of_4_codes": true,
+      "followup_ttft_ms_range": [406.0, 458.8],
+      "final_total_tokens": 85256,
+      "whole_gpu_peak_mib": 15827,
+      "warn_or_error_count": 0
+    }
+  },
+  "phase_c_host_kv_recall_and_extended": {
+    "host_evicted_middle_needle_92k": {
+      "prompt_tokens": 92460,
+      "device_kv": 81920,
+      "needle_position_approx_tokens": 32360,
+      "prefill_tps": 667.04,
+      "decode_tps": 81.02,
+      "alpha_ok": true,
+      "beta_ok": true
+    },
+    "longctx_probe_114k_cold_and_warm": {
+      "prompt_tokens": 114086,
+      "device_kv": 81920,
+      "cold_wall_s": 190.8,
+      "cold_recalled": "4/4",
+      "warm_cached_tokens": 114081,
+      "warm_wall_s": 14.8,
+      "warm_recalled": "4/4",
+      "zone_2_host_evicted_approx_tokens": 41834,
+      "whole_gpu_peak_mib": 15825,
+      "warn_or_error_count": 0
+    },
+    "needle_12_sequential_94k": {
+      "prompt_tokens": 94368,
+      "device_kv": 81920,
+      "matched": 12,
+      "expected": 12,
+      "prefill_tps": 661.28,
+      "decode_tps": 81.29,
+      "wall_s": 145.2
+    },
+    "preset_16gb_extended_98304": {
+      "device_kv": 98304,
+      "prefill_chunk": 256,
+      "startup_s": 9.05,
+      "runtime_gib": 2.14,
+      "whole_gpu_peak_mib": 16061,
+      "prose_mean_tps": 63.23,
+      "code_mean_tps": 83.58,
+      "warn_or_error_count": 0
+    }
+  },
+  "phase_d_fidelity_and_capability": {
+    "short_context_40q_first_token_tv": [
+      { "arm": "bf16_kv_ref", "correct": 36, "n": 40, "mean_tv_vs_bf16_kv": 0.0, "max_tv_vs_bf16_kv": 0.0, "flips": 0 },
+      { "arm": "rk4v4_mode0", "correct": 36, "n": 40, "mean_tv_vs_bf16_kv": 0.007380, "max_tv_vs_bf16_kv": 0.071828, "flips": 0 },
+      { "arm": "rk4v4_mode1", "correct": 36, "n": 40, "mean_tv_vs_bf16_kv": 0.007242, "max_tv_vs_bf16_kv": 0.071836, "flips": 0 },
+      { "arm": "rk4v4_mode1_mtp3", "correct": 36, "n": 40, "mean_tv_vs_bf16_kv": 0.007242, "max_tv_vs_bf16_kv": 0.071836, "flips": 0 }
+    ],
+    "hard_capability_mini_suite_xhigh": {
+      "prod_16gb_mode1_mtp3": { "math": "5/5", "stem": "5/5", "code_executed": "4/5", "overall": "14/15", "note": "lcb_3 reached 4096 max_tokens during xhigh thinking before emitting code block" },
+      "m1_mode1_residual_no_mtp": { "math": "5/5", "stem": "5/5", "overall": "10/10", "decode_tps_approx": 37.4 },
+      "m1_mode2_plain_no_mtp": { "math": "5/5", "stem": "5/5", "overall": "10/10", "decode_tps_approx": 41.7 }
+    }
+  },
+  "boundaries": [
+    "Measured on a single Windows x64 RTX 3080 20GB (Ampere sm_86) machine; whole-GPU peaks are 0.5s nvidia-smi samples including desktop compositor memory and do not guarantee instantaneous peaks across all drivers/GPUs.",
+    "Only Qwen3.8-27B EXL3 SCP_4.00bpw (16GB / 16GB-extended presets) was verified here. The 12GB SCP_3.00bpw (<= 11,240 MiB peak) waterline, Blackwell sm_120a (RTX 5060 Ti / 5070 Ti Laptop) timing, full external GPQA-Diamond / AIME / LiveCodeBench suites, 190K / 218K private regressions, and dsh compaction continuation remain to be run before final release sign-off."
+  ]
+}

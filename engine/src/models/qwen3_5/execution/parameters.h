@@ -37,20 +37,49 @@ struct DenseParameters {
     // independently of --prefill-a8, so long as the profile is eligible; prefill and scoring
     // always use gate_up.policy and never take the decode-width integer route.
     ops::LinearPolicy verify_gate_up_policy = ops::LinearPolicy::A16Only;
-    // The up matrix when gate and up are separate GGUF parents; gate_up then holds the gate alone.
+    // The up matrix when gate and up are separate parents (GGUF or EXL3); gate_up then holds the
+    // gate alone.
     std::optional<LinearParameters> up;
 };
 
 using FfnParameters = std::variant<DenseParameters, ops::SparseMoeWeights>;
 
+// Independent Q/K/Gate/V projection matrices for formats (such as EXL3) whose matrices stay as
+// separate complete parents and execute through standalone ops::linear calls.
+struct SeparateAttentionProjection {
+    LinearParameters query;
+    LinearParameters key;
+    LinearParameters gate;
+    LinearParameters value;
+    Tensor hadamard_signs;
+};
+
+using AttentionProjectionWeights =
+    std::variant<ops::SingleProjectionWeight, ops::PairedProjectionWeights,
+                 ops::GgufProjectionWeights, SeparateAttentionProjection>;
+
 struct AttentionParameters {
-    ops::ProjectionWeights projection;
+    AttentionProjectionWeights projection;
     Tensor query_norm, key_norm;
     LinearParameters output;
 };
 
+// Independent GDN Q/K/V/Z projection matrices for formats (such as EXL3) whose matrices stay as
+// separate complete parents and execute through standalone ops::linear calls.
+struct SeparateGdnProjection {
+    LinearParameters query;
+    LinearParameters key;
+    LinearParameters value;
+    LinearParameters z;
+    Tensor hadamard_signs;
+};
+
+using GdnProjectionWeights =
+    std::variant<ops::SingleProjectionWeight, ops::PairedProjectionWeights,
+                 ops::GgufProjectionWeights, SeparateGdnProjection>;
+
 struct GdnParameters {
-    ops::ProjectionWeights projection;
+    GdnProjectionWeights projection;
     ops::ProjectionWeights control;
     Tensor a_log, dt_bias, convolution, norm;
     LinearParameters output;
@@ -110,6 +139,8 @@ struct NormParameters {
 struct VisionBlockParameters {
     NormParameters norm1, norm2;
     LinearParameters qkv;
+    // Independent Q/K/V projections when the checkpoint stores separate parents (e.g. EXL3).
+    std::optional<std::array<LinearParameters, 3>> qkv_split;
     Tensor qkv_bias;
     LinearParameters output, fc1, fc2;
     Tensor output_bias, fc1_bias, fc2_bias;
