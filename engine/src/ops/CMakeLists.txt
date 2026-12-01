@@ -20,6 +20,14 @@ if(CMAKE_CUDA_ARCHITECTURES STREQUAL "120a")
   target_link_libraries(ninfer_ops PRIVATE ninfer_nvfp4_non_rdc)
 endif()
 
+# Standalone pure-CUDA EXL3 (mul1 QTIP Trellis) kernel archive (non-RDC, zero PyTorch).
+add_library(ninfer_exl3 STATIC)
+ninfer_internal_includes(ninfer_exl3)
+ninfer_cuda_non_rdc_archive(ninfer_exl3)
+target_link_libraries(ninfer_exl3 PUBLIC CUDA::cudart PRIVATE CUDA::cublas)
+include("${CMAKE_CURRENT_LIST_DIR}/exl3_kernels/sources.cmake")
+target_link_libraries(ninfer_ops PRIVATE ninfer_exl3)
+
 include(basic_sources.cmake)
 include("${CMAKE_CURRENT_LIST_DIR}/attn_input_proj/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/candidate_selector/sources.cmake")

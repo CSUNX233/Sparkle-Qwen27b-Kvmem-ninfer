@@ -288,3 +288,8 @@ ninfer_add_op_test(test_mean_k_host_storage
 ninfer_add_op_test(test_mean_k_prefetch
   SOURCES ops/test_mean_k_prefetch.cpp
   LIBRARIES ninfer_ops ninfer_core)
+
+# Standalone pure-CUDA EXL3 kernel qualification, CUDA Graph, and bandwidth gate test.
+ninfer_add_op_test(ninfer_exl3_kernels_test STANDALONE
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_exl3_kernels.cpp"
+  LIBRARIES ninfer_exl3)
