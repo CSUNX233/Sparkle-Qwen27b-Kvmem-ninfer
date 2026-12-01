@@ -41,8 +41,9 @@ namespace ninfer::ops {
  *   [5120,6144], Q5_G64_FP16 RowSplit [5120,17408] or [5120,6144], Q8_G32_FP16 RowSplit
  *   [2048,4096], [2048,6144], [5120,6144] or [5120,17408], NVFP4
  *   BlockScaleK16M128x4 [5120,6144] or [5120,17408], row-scaled
- *   FP8_E4M3FN_ROW_BF16 [5120,6144] or [5120,17408], or BF16 Contiguous [5120,6144]. T may
- *   be any positive value.
+ *   FP8_E4M3FN_ROW_BF16 [5120,6144] or [5120,17408], EXL3_MUL1 Exl3Trellis with N % 128 == 0 and
+ *   K % 128 == 0 (admitted k2 in Weight.group), GGUF block matrices, or BF16 Contiguous
+ *   [5120,6144]. T may be any positive value.
  *
  * Numeric:
  *   The oracle reads a registered BF16 weight directly or exact-decodes a registered packed
@@ -73,5 +74,12 @@ void linear_add(const Tensor& x, const Weight& w, Tensor& residual, WorkspaceAre
 
 void linear_add(const Tensor& x, const Weight& w, Tensor& residual, LinearPolicy policy,
                 WorkspaceArena& ws, cudaStream_t stream);
+
+/**
+ * Pre-warms and caches any format-specific launch plan required before CUDA Graph capture for
+ * `w` at column extent `tokens`. Formats with static launch dispatch are a validated no-op.
+ * Must be called outside CUDA stream capture.
+ */
+void linear_add_warmup(const Weight& w, std::int32_t tokens, bool log_route = false);
 
 } // namespace ninfer::ops

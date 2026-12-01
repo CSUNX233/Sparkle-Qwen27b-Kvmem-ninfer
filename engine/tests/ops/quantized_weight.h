@@ -7,6 +7,7 @@
 #include "core/tensor.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -248,6 +249,60 @@ inline int unpack_lowbit_code(const std::uint8_t* nibble, const std::uint8_t* hi
     const std::uint32_t sign = 1u << (spec.bits - 1);
     const std::uint32_t span = 1u << spec.bits;
     return (u & sign) ? static_cast<int>(u) - static_cast<int>(span) : static_cast<int>(u);
+}
+
+// Independent CPU FP64 decode of ExLlamaV3 mul1 codebook:
+//   x = idx * 0x83DCD12D
+//   byte_sum = sum of 4 unsigned bytes of x
+//   val = fp16(1024 + byte_sum) * fp16(0x1eee) + fp16(0xc931)
+inline double decode_exl3_mul1(std::uint16_t idx) {
+    const std::uint32_t x = static_cast<std::uint32_t>(idx) * 0x83DCD12Du;
+    const std::uint32_t bsum = (x & 0xffu) + ((x >> 8) & 0xffu) + ((x >> 16) & 0xffu) +
+                               ((x >> 24) & 0xffu);
+    const std::uint16_t sum_h_bits = static_cast<std::uint16_t>(0x6400u + bsum);
+    const double sum_f             = static_cast<double>(f16_to_f32(sum_h_bits));
+    const double k_inv             = static_cast<double>(f16_to_f32(0x1eeeu));
+    const double k_bias            = static_cast<double>(f16_to_f32(0xc931u));
+    return sum_f * k_inv + k_bias;
+}
+
+inline std::uint16_t extract_exl3_window(const std::uint32_t* words, int nwords, int t, int k2) {
+    const int total_bits = nwords * 32;
+    int end_bit          = 0;
+    if ((k2 & 1) == 0) {
+        const int bits = k2 >> 1;
+        end_bit        = (t + 1) * bits;
+    } else {
+        const int ka    = k2 >> 1;
+        const int bits2 = 2 * ka + 1;
+        const int pair  = t >> 1;
+        end_bit         = pair * bits2 + ((t & 1) ? bits2 : ka);
+    }
+    const int start_bit = end_bit - 16 + total_bits;
+    std::uint16_t w     = 0;
+    for (int b = 0; b < 16; ++b) {
+        const int pos           = (start_bit + b) % total_bits;
+        const int word_idx      = pos / 32;
+        const int bit_in_word   = pos % 32;
+        const std::uint32_t bit = (words[word_idx] >> (31 - bit_in_word)) & 1u;
+        w                       = static_cast<std::uint16_t>((w << 1) | bit);
+    }
+    return w;
+}
+
+inline void fwht_128_inplace_fp64(double* v) {
+    for (int len = 1; len < 128; len <<= 1) {
+        for (int i = 0; i < 128; i += 2 * len) {
+            for (int j = 0; j < len; ++j) {
+                const double a = v[i + j];
+                const double b = v[i + j + len];
+                v[i + j]       = a + b;
+                v[i + j + len] = a - b;
+            }
+        }
+    }
+    const double inv = 1.0 / std::sqrt(128.0);
+    for (int i = 0; i < 128; ++i) { v[i] *= inv; }
 }
 
 } // namespace detail
@@ -684,6 +739,22 @@ inline double logical_weight_fp64(const PackedWeight& packed, std::int32_t row,
         throw std::out_of_range("quantized-weight fixture: logical index out of range");
     }
 
+    if (weight.qtype == QType::EXL3_MUL1) {
+        if (weight.layout != QuantLayout::Exl3Trellis || weight.scale_dtype != DType::FP16 ||
+            weight.group <= 0 || !is_valid_exl3_k2(static_cast<std::uint64_t>(weight.group)) ||
+            weight.group_size != static_cast<std::uint32_t>(weight.group)) {
+            throw std::invalid_argument("quantized-weight fixture: invalid EXL3_MUL1 metadata");
+        }
+        const std::size_t expected =
+            static_cast<std::size_t>(weight.shape[0]) * static_cast<std::size_t>(weight.shape[1]);
+        if (packed.dequant.size() != expected) {
+            throw std::invalid_argument(
+                "quantized-weight fixture: EXL3_MUL1 requires materialized dequant matrix");
+        }
+        return static_cast<double>(
+            packed.dequant[static_cast<std::size_t>(row) * weight.shape[1] + column]);
+    }
+
     if (weight.qtype == QType::FP8_E4M3FN_ROW_BF16) {
         if (weight.layout != QuantLayout::RowScale || weight.scale_dtype != DType::BF16 ||
             weight.group != weight.k || weight.group_size != static_cast<std::uint32_t>(weight.k)) {
@@ -920,6 +991,177 @@ inline PackedWeight pack_q6_row_split(const std::vector<float>& source, std::int
 inline PackedWeight pack_q8_g32_row_split(const std::vector<float>& source, std::int32_t n,
                                           std::int32_t k) {
     return pack_row_split_lowbit(source, n, k, QType::Q8_G32_FP16);
+}
+
+// Builds a deterministic EXL3_MUL1 / Exl3Trellis weight fixture for logical shape [N, K] at
+// admitted half-bit rate `k2` in {3, 4, 5, 6, 7, 8, 10, 12}, together with its independent CPU
+// FP64-decoded logical [N, K] matrix (stored in `dequant` as FP32).
+inline PackedWeight make_exl3_mul1_weight(std::int32_t n, std::int32_t k, std::int32_t k2,
+                                          std::uint32_t seed) {
+    if (n <= 0 || k <= 0 || (n % 128) != 0 || (k % 128) != 0) {
+        throw std::invalid_argument(
+            "quantized-weight fixture: EXL3_MUL1 requires positive N, K divisible by 128");
+    }
+    if (k2 <= 0 || !is_valid_exl3_k2(static_cast<std::uint64_t>(k2))) {
+        throw std::invalid_argument("quantized-weight fixture: unsupported EXL3 k2");
+    }
+
+    const int tile_u16 = k2 * 8;
+    const int nwords   = tile_u16 / 2;
+    const int kb_total = k / 16;
+    const int nb_total = n / 16;
+
+    PackedWeight packed;
+    packed.code_plane_bytes = static_cast<std::uint64_t>(kb_total) *
+                              static_cast<std::uint64_t>(nb_total) *
+                              static_cast<std::uint64_t>(tile_u16) * sizeof(std::uint16_t);
+    packed.high_plane_offset =
+        detail::align_up_size(static_cast<std::size_t>(packed.code_plane_bytes), 256);
+    packed.high_plane_bytes = static_cast<std::uint64_t>(k) * sizeof(std::uint16_t);
+    packed.scale_plane_offset =
+        packed.high_plane_offset +
+        detail::align_up_size(static_cast<std::size_t>(packed.high_plane_bytes), 256);
+    packed.scale_plane_bytes = static_cast<std::uint64_t>(n) * sizeof(std::uint16_t);
+    packed.payload.assign(
+        static_cast<std::size_t>(packed.scale_plane_offset + packed.scale_plane_bytes), 0);
+
+    std::uint64_t state = detail::mix64(
+        (static_cast<std::uint64_t>(seed) << 32) ^ (static_cast<std::uint64_t>(k2) << 16) ^
+        static_cast<std::uint64_t>(n) ^ (static_cast<std::uint64_t>(k) << 8));
+    const auto next_u16 = [&]() -> std::uint16_t {
+        state = detail::mix64(state);
+        return static_cast<std::uint16_t>(state >> 48);
+    };
+
+    const std::size_t trellis_u16_count =
+        static_cast<std::size_t>(packed.code_plane_bytes / sizeof(std::uint16_t));
+    for (std::size_t i = 0; i < trellis_u16_count; ++i) {
+        detail::store_u16_le(packed.payload, i * sizeof(std::uint16_t), next_u16());
+    }
+
+    // Realistic signed Hadamard multipliers in +/- [0.0625, 0.25] so dot products stay well
+    // conditioned across arbitrary K without overflow or subnormal underflow.
+    constexpr float kScaleMags[8] = {0.0625f, 0.09375f, 0.125f, 0.15625f,
+                                     0.1875f, 0.21875f, 0.25f,  0.140625f};
+    std::vector<std::uint16_t> suh_u16(static_cast<std::size_t>(k));
+    for (std::int32_t i = 0; i < k; ++i) {
+        const std::uint16_t r = next_u16();
+        const float mag       = kScaleMags[r & 7u];
+        const float signed_v  = (r & 8u) ? -mag : mag;
+        suh_u16[static_cast<std::size_t>(i)] = detail::f32_to_f16(signed_v);
+        detail::store_u16_le(
+            packed.payload,
+            static_cast<std::size_t>(packed.high_plane_offset) +
+                static_cast<std::size_t>(i) * sizeof(std::uint16_t),
+            suh_u16[static_cast<std::size_t>(i)]);
+    }
+
+    std::vector<std::uint16_t> svh_u16(static_cast<std::size_t>(n));
+    for (std::int32_t j = 0; j < n; ++j) {
+        const std::uint16_t r = next_u16();
+        const float mag       = kScaleMags[r & 7u];
+        const float signed_v  = (r & 8u) ? -mag : mag;
+        svh_u16[static_cast<std::size_t>(j)] = detail::f32_to_f16(signed_v);
+        detail::store_u16_le(
+            packed.payload,
+            static_cast<std::size_t>(packed.scale_plane_offset) +
+                static_cast<std::size_t>(j) * sizeof(std::uint16_t),
+            svh_u16[static_cast<std::size_t>(j)]);
+    }
+
+    // Independent CPU FP64 decode: W_kn = diag(suh) * H128 * W_hat * H128 * diag(svh),
+    // then transpose to NInfer logical row-major [N, K] (`dequant[row * k + col]`).
+    std::vector<double> w_kn(static_cast<std::size_t>(k) * static_cast<std::size_t>(n), 0.0);
+    std::vector<std::uint32_t> words(static_cast<std::size_t>(nwords));
+    for (int kb = 0; kb < kb_total; ++kb) {
+        for (int nb = 0; nb < nb_total; ++nb) {
+            const std::size_t tile_byte_off =
+                static_cast<std::size_t>(kb * nb_total + nb) *
+                static_cast<std::size_t>(tile_u16) * sizeof(std::uint16_t);
+            std::memcpy(words.data(), packed.payload.data() + tile_byte_off,
+                        static_cast<std::size_t>(tile_u16) * sizeof(std::uint16_t));
+            for (int lane = 0; lane < 32; ++lane) {
+                const int r0      = (lane % 4) * 2;
+                const int r1      = r0 + 1;
+                const int r2      = r0 + 8;
+                const int r3      = r0 + 9;
+                const int c0      = lane / 4;
+                const int c1      = c0 + 8;
+                const int t0      = lane * 8;
+                const int rows[4] = {kb * 16 + r0, kb * 16 + r1, kb * 16 + r2, kb * 16 + r3};
+                for (int j = 0; j < 4; ++j) {
+                    const std::uint16_t w_lo =
+                        detail::extract_exl3_window(words.data(), nwords, t0 + j, k2);
+                    const std::uint16_t w_hi =
+                        detail::extract_exl3_window(words.data(), nwords, t0 + 4 + j, k2);
+                    w_kn[static_cast<std::size_t>(rows[j]) * n + nb * 16 + c0] =
+                        detail::decode_exl3_mul1(w_lo);
+                    w_kn[static_cast<std::size_t>(rows[j]) * n + nb * 16 + c1] =
+                        detail::decode_exl3_mul1(w_hi);
+                }
+            }
+        }
+    }
+
+    std::array<double, 128> buf{};
+    for (std::int32_t col = 0; col < n; ++col) {
+        for (std::int32_t kb = 0; kb < k; kb += 128) {
+            for (int i = 0; i < 128; ++i) {
+                buf[i] = w_kn[static_cast<std::size_t>(kb + i) * n + col];
+            }
+            detail::fwht_128_inplace_fp64(buf.data());
+            for (int i = 0; i < 128; ++i) {
+                w_kn[static_cast<std::size_t>(kb + i) * n + col] = buf[i];
+            }
+        }
+    }
+    packed.dequant.resize(static_cast<std::size_t>(n) * static_cast<std::size_t>(k));
+    for (std::int32_t kk = 0; kk < k; ++kk) {
+        const double su = static_cast<double>(detail::f16_to_f32(suh_u16[kk]));
+        for (std::int32_t nb = 0; nb < n; nb += 128) {
+            for (int j = 0; j < 128; ++j) {
+                buf[j] = w_kn[static_cast<std::size_t>(kk) * n + nb + j];
+            }
+            detail::fwht_128_inplace_fp64(buf.data());
+            for (int j = 0; j < 128; ++j) {
+                const double sv = static_cast<double>(detail::f16_to_f32(svh_u16[nb + j]));
+                packed.dequant[static_cast<std::size_t>(nb + j) * k + kk] =
+                    static_cast<float>(buf[j] * su * sv);
+            }
+        }
+    }
+
+    packed.weight.qtype            = QType::EXL3_MUL1;
+    packed.weight.layout           = QuantLayout::Exl3Trellis;
+    packed.weight.scale_dtype      = DType::FP16;
+    packed.weight.payload          = packed.payload.data();
+    packed.weight.payload_bytes    = packed.payload.size();
+    packed.weight.high_plane_bytes = packed.high_plane_bytes;
+    packed.weight.qdata            = packed.payload.data();
+    packed.weight.qhigh            = packed.payload.data() + packed.high_plane_offset;
+    packed.weight.scales           = packed.payload.data() + packed.scale_plane_offset;
+    packed.weight.group_size       = static_cast<std::uint32_t>(k2);
+    packed.weight.group            = k2;
+    packed.weight.ndim             = 2;
+    packed.weight.shape[0]         = n;
+    packed.weight.shape[1]         = k;
+    packed.weight.shape[2]         = 1;
+    packed.weight.shape[3]         = 1;
+    packed.weight.padded_shape[0]  = n;
+    packed.weight.padded_shape[1]  = k;
+    packed.weight.padded_shape[2]  = 1;
+    packed.weight.padded_shape[3]  = 1;
+    packed.weight.scale_ne[0]      = n;
+    packed.weight.scale_ne[1]      = 1;
+    packed.weight.scale_ne[2]      = 1;
+    packed.weight.scale_ne[3]      = 1;
+    packed.weight.scale_nb[0]      = 2;
+    packed.weight.scale_nb[1]      = static_cast<std::int64_t>(packed.scale_plane_bytes);
+    packed.weight.scale_nb[2]      = packed.weight.scale_nb[1];
+    packed.weight.scale_nb[3]      = packed.weight.scale_nb[1];
+    packed.weight.n                = n;
+    packed.weight.k                = k;
+    return packed;
 }
 
 } // namespace ninfer::test::quantized_weight
