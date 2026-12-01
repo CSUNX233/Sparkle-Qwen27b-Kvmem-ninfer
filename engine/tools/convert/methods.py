@@ -16,9 +16,11 @@ from typing import Callable, Mapping
 import torch
 
 from tools.artifact.formats import (
+    EXL3_FORMATS,
     GGUF_FORMATS,
     DirectFormat,
     QuantFormat,
+    exl3_k2,
     get_format,
     valid_positive_fp32_word,
 )
@@ -137,6 +139,8 @@ class PrepareRequest:
             raise ValueError("encoded inputs cannot share one parent format/divisor")
         if len(pieces) == 1:
             return first
+        if any(p.extra is not None for p in pieces):
+            raise ValueError("multi-plane EXL3 sources cannot be row-concatenated")
         return EncodedRows(
             first.format,
             torch.cat([p.codes for p in pieces]),
@@ -349,10 +353,80 @@ def import_encoded(request: PrepareRequest) -> PreparedMethod:
     return request.job(produce=produce, auxiliaries=auxiliaries)
 
 
+def import_exl3_trellis(request: PrepareRequest) -> PreparedMethod:
+    """Import one stored EXL3 mul1 module byte-for-byte through 128-row aligned windows.
+
+    All inputs must reference the same stored EXL3 module. Spans from all inputs are flattened
+    in input order and emitted through a single k-major grid slice so the destination holds one
+    valid `[k/16, n_parent/16, 8*k2]` trellis grid (never span-major concatenation).
+    """
+    if request.target.format not in EXL3_FORMATS:
+        raise ValueError(
+            f"{request.target.id}: import_exl3_trellis requires an exl3_mul1_k2_* target"
+        )
+    _preflight(request, values=False)
+    n_parent, k = request.target.shape
+    if n_parent % 128 or k % 16:
+        raise ValueError(
+            f"{request.target.id}: EXL3 targets require N divisible by 128 and K divisible by 16"
+        )
+    module_key: str | None = None
+    holder = None
+    all_spans: list[tuple[int, int]] = []
+    holders_to_release = []
+    for item in request.inputs:
+        source = item.source
+        key = getattr(source, "exl3_module_key", None)
+        spans = getattr(source, "exl3_spans", None)
+        planes = getattr(source, "exl3_planes", None)
+        if not isinstance(key, str) or not isinstance(spans, tuple) or planes is None:
+            raise ValueError(
+                f"{item.parameter}: import_exl3_trellis needs EXL3 window sources"
+            )
+        info = planes.info
+        if module_key is None:
+            module_key = key
+            holder = planes
+        elif key != module_key:
+            raise ValueError(
+                f"{item.parameter}: one EXL3 parent cannot mix two stored modules"
+            )
+        if source.shape != (sum(last - first for first, last in spans), info.k):
+            raise ValueError(f"{item.parameter}: window shape disagrees with its spans")
+        if info.k != k:
+            raise ValueError(f"{item.parameter}: window width differs from the target")
+        for first, last in spans:
+            if first % 128 or (last - first) % 128 or last - first <= 0:
+                raise ValueError(
+                    f"{item.parameter}: EXL3 window span [{first}, {last}) must be 128-row aligned"
+                )
+        all_spans.extend(spans)
+        holders_to_release.append(planes)
+    assert holder is not None
+    k2 = exl3_k2(request.target.format)
+    if holder.info.tile_u16 != 8 * k2:
+        raise ValueError(
+            f"{request.target.id}: stored module uses tile {holder.info.tile_u16}, "
+            f"target {request.target.format} stores {8 * k2}"
+        )
+    combined_spans = tuple(all_spans)
+
+    def produce(output):
+        try:
+            codes, suh, svh = holder.window(combined_spans)
+            output.write_exl3_planes(codes, suh, svh)
+        finally:
+            for item_holder in holders_to_release:
+                item_holder.release()
+
+    return request.job(produce=produce)
+
+
 METHODS: dict[str, Method] = {
     "cast_direct": cast_direct,
     "grouped_absmax": grouped_absmax,
     "grouped_mse": grouped_mse,
     "fp8_row_maxabs": fp8_row_maxabs,
     "import_encoded": import_encoded,
+    "import_exl3_trellis": import_exl3_trellis,
 }

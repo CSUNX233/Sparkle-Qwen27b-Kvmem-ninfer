@@ -101,6 +101,115 @@ class SafetensorsSource:
         self._headers[file] = result
         return result
 
+    def validate_file(self, file: Path) -> None:
+        """Verify that a safetensors shard's data_offsets are contiguous and fit the file."""
+        if not file.is_file():
+            raise FileNotFoundError(f"{file}: missing safetensors shard")
+        with file.open("rb") as stream:
+            prefix = stream.read(8)
+            if len(prefix) != 8:
+                raise ValueError(f"{file}: truncated safetensors header")
+            length = struct.unpack("<Q", prefix)[0]
+            file_bytes = os.fstat(stream.fileno()).st_size
+            if length > file_bytes - 8:
+                raise ValueError(f"{file}: safetensors header exceeds file")
+            data = json.loads(stream.read(length))
+        payload_bytes = file_bytes - 8 - length
+        spans: list[tuple[int, int, str]] = []
+        for name, item in data.items():
+            if name == "__metadata__":
+                continue
+            offsets = item.get("data_offsets")
+            if (
+                not isinstance(offsets, list)
+                or len(offsets) != 2
+                or any(type(v) is not int for v in offsets)
+            ):
+                raise ValueError(f"{file}/{name}: malformed data_offsets {offsets!r}")
+            begin, end = offsets
+            if not 0 <= begin <= end <= payload_bytes:
+                raise ValueError(
+                    f"{file}/{name}: data_offsets [{begin}, {end}) exceed payload size {payload_bytes}"
+                )
+            spans.append((begin, end, name))
+        spans.sort(key=lambda entry: (entry[0], entry[1]))
+        cursor = 0
+        for begin, end, name in spans:
+            if begin < cursor:
+                raise ValueError(
+                    f"{file}/{name}: data_offsets [{begin}, {end}) overlap prior tensor ending at {cursor}"
+                )
+            if begin > cursor:
+                raise ValueError(
+                    f"{file}/{name}: non-contiguous data_offsets gap [{cursor}, {begin})"
+                )
+            cursor = end
+        if cursor != payload_bytes:
+            raise ValueError(
+                f"{file}: safetensors payload ends at {cursor}, expected {payload_bytes} (truncated or trailing bytes)"
+            )
+
+    def validate_shards(self) -> None:
+        """Validate every shard referenced by weight_map and verify index entries exist on disk."""
+        shards = sorted(set(self.weight_map.values()))
+        for shard in shards:
+            self.validate_file(shard)
+            self._header(shard)
+        missing = [
+            f"{name} -> {shard.name}"
+            for name, shard in self.weight_map.items()
+            if name not in self._headers[shard]
+        ]
+        if missing:
+            shown = ", ".join(missing[:8])
+            more = f" (+{len(missing) - 8} more)" if len(missing) > 8 else ""
+            raise ValueError(
+                f"{self.path}: stale safetensors index references missing tensors: {shown}{more}"
+            )
+
+    def apply_overlay(self, overlay_path: str | Path) -> list[str]:
+        """Layer a sidecar safetensors file (or directory of *.safetensors sorted by name).
+
+        When an overlay supplies ``<key>.trellis`` it replaces all EXL3/direct weight tensors for
+        ``<key>``; when it supplies ``<key>.weight`` without ``<key>.trellis`` it drops any stale
+        base EXL3 planes for ``<key>``. Returns the overridden tensor names.
+        """
+        path = Path(overlay_path)
+        if path.is_dir():
+            shards = sorted(path.glob("*.safetensors"))
+            if not shards:
+                raise FileNotFoundError(f"{path}: overlay directory has no .safetensors files")
+        elif path.is_file():
+            shards = [path]
+        else:
+            raise FileNotFoundError(f"{path}: overlay path not found")
+
+        exl3_suffixes = (".trellis", ".suh", ".svh", ".su", ".sv", ".mul1", ".mcg")
+        applied: list[str] = []
+        for shard in shards:
+            self.validate_file(shard)
+            header = self._header(shard)
+            trellis_keys = {
+                name[: -len(".trellis")]
+                for name in header
+                if name.endswith(".trellis")
+            }
+            weight_keys = {
+                name[: -len(".weight")]
+                for name in header
+                if name.endswith(".weight")
+            } - trellis_keys
+            for key in trellis_keys:
+                for suffix in (*exl3_suffixes, ".weight"):
+                    self.weight_map.pop(key + suffix, None)
+            for key in weight_keys:
+                for suffix in exl3_suffixes:
+                    self.weight_map.pop(key + suffix, None)
+            for name in header:
+                self.weight_map[name] = shard
+                applied.append(name)
+        return applied
+
     def has(self, name: str) -> bool:
         return name in self.weight_map
 
@@ -152,6 +261,17 @@ class SafetensorsSource:
         self.bytes_read += count
         discard_cached_pages(fd, offset, count)
         return torch.frombuffer(bytearray(raw), dtype=dtype)
+
+    def read_raw(self, name: str) -> bytes:
+        """Read one whole stored tensor as raw bytes without interpreting its dtype."""
+        info = self.describe(name)
+        fd = self._file(info.file)
+        raw = pread(fd, info.bytes, info.offset)
+        if len(raw) != info.bytes:
+            raise ValueError(f"{name}: short read of stored tensor")
+        self.bytes_read += info.bytes
+        discard_cached_pages(fd, info.offset, info.bytes)
+        return raw
 
     def close(self) -> None:
         while self._fds:

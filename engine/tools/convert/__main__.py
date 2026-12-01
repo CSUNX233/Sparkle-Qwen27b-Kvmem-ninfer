@@ -16,6 +16,15 @@ from .qwen3_5 import build_model
 from .recipe import Recipe
 from .sources.gguf import GGUFFile
 from .sources.safetensors import SafetensorsSource
+from .exl3_import import (
+    RECIPES as EXL3_RECIPES,
+    _bf16_lm_head_source,
+    _open_mtp_companion,
+    build_model_recording,
+    prepare_base_for_cli,
+    register_cli_context,
+    unregister_cli_context,
+)
 from .gguf_blocks import RECIPES as GGUF_RECIPES
 from .ternary import RECIPES as TERNARY_RECIPES
 
@@ -85,7 +94,7 @@ def _recipe_parts(value: str):
 
 
 def _function(value: str):
-    recipes = {**RECIPES, **TERNARY_RECIPES, **GGUF_RECIPES}
+    recipes = {**RECIPES, **TERNARY_RECIPES, **GGUF_RECIPES, **EXL3_RECIPES}
     if value in recipes:
         return recipes[value]
     filename, function = _recipe_parts(value)
@@ -128,7 +137,14 @@ def main(argv=None):
         action="append",
         default=[],
         metavar="NAME=PATH",
-        help="named source such as quantized, dflash, dflash2, or mtp (replaces the base MTP head)",
+        help="named source such as quantized, dflash, dflash2, mtp, or proposal",
+    )
+    parser.add_argument(
+        "--overlay",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="sidecar overlay .safetensors file or directory applied to the base checkpoint",
     )
     parser.add_argument(
         "--components",
@@ -164,22 +180,57 @@ def main(argv=None):
     overrides = _pairs(args.resource, "resource")
     with ExitStack() as stack:
         base = stack.enter_context(SafetensorsSource(args.model))
+        overridden_keys: set[str] = set()
+        for ov_path in args.overlay:
+            for tname in base.apply_overlay(ov_path):
+                for suffix in (".trellis", ".weight", ".suh", ".svh", ".su", ".sv", ".mul1"):
+                    if tname.endswith(suffix):
+                        overridden_keys.add(tname[: -len(suffix)])
+                        break
         sources = SourceInputs(base, paths, stack)
         companions = {
             key: sources[key] for key in ("dflash", "dflash2") if key in components
         }
+        is_exl3 = args.recipe in EXL3_RECIPES
+        mtp_modules = None
         if "mtp" in components and "mtp" in paths:
-            companions["mtp"] = sources["mtp"]
-        model = build_model(
-            base,
-            components=components,
-            companions=companions,
-            resource_overrides=overrides,
-        )
+            if is_exl3:
+                mtp_store, mtp_modules, _ = _open_mtp_companion(paths["mtp"], stack)
+                sources._sources["mtp"] = mtp_store
+                companions["mtp"] = mtp_store
+            else:
+                companions["mtp"] = sources["mtp"]
+        if is_exl3:
+            _, exl3_modules, _ = prepare_base_for_cli(
+                base, components, overridden_keys=frozenset(overridden_keys)
+            )
+            model, exl3_records = build_model_recording(
+                base,
+                components=components,
+                companions=companions,
+                resource_overrides=overrides,
+            )
+            register_cli_context(model, exl3_records, exl3_modules, mtp_modules)
+            stack.callback(unregister_cli_context, model)
+        else:
+            model = build_model(
+                base,
+                components=components,
+                companions=companions,
+                resource_overrides=overrides,
+            )
         recipe = Recipe(model)
         _function(args.recipe)(model, recipe, sources)
         if args.proposal:
-            add_official_proposal(recipe, ranking=args.ranking, rows=args.proposal_rows)
+            proposal_source = None
+            if is_exl3 and "proposal" in paths:
+                proposal_source = _bf16_lm_head_source(sources["proposal"], model)
+            add_official_proposal(
+                recipe,
+                ranking=args.ranking,
+                rows=args.proposal_rows,
+                source=proposal_source,
+            )
         if args.override:
             _function(args.override)(model, recipe, sources)
 
