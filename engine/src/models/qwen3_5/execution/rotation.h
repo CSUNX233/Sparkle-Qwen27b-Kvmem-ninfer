@@ -22,7 +22,9 @@ namespace ninfer::models::qwen3_5::execution {
 // prepared weight, and an empty tensor marks an ordinary matrix.
 [[nodiscard]] inline bool rotated(const Tensor& signs) noexcept { return signs.data != nullptr; }
 
-[[nodiscard]] inline const Tensor& projection_signs(const ops::ProjectionWeights& projection) {
+template <class... Alternatives>
+[[nodiscard]] inline const Tensor&
+projection_signs(const std::variant<Alternatives...>& projection) {
     return std::visit([](const auto& weights) -> const Tensor& { return weights.hadamard_signs; },
                       projection);
 }

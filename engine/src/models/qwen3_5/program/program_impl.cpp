@@ -1,6 +1,7 @@
 // Modified in the CSUNX233 RTX 5070 Ti Laptop distribution. See ../docs/MODIFICATIONS.md.
 #include "models/qwen3_5/program/structured_round.h"
 #include "models/qwen3_5/program/program_impl.h"
+#include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/execution/linear.h"
@@ -565,6 +566,68 @@ ProgramImpl::ProgramImpl(const execution::Parameters& parameters_in, const Seque
         (void)ops::raw_k_shadow_harvest_for(prefill_chunk,
             dimension(cfg.attention->head_dim) * dimension(cfg.attention->num_key_value_heads),
             static_cast<std::int32_t>(decoder->text_kv.layers()));
+    }
+    // Pre-warm EXL3 launch plans across active decode, verify, and prefill widths outside CUDA
+    // Graph capture so captured graphs never initialize cuBLAS handles or plan caches lazily.
+    {
+        std::vector<std::int32_t> warmup_widths{1};
+        const auto add_width = [&](std::uint64_t width) {
+            if (width > 0 &&
+                width <= static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
+                warmup_widths.push_back(static_cast<std::int32_t>(width));
+            }
+        };
+        if (speculative_backend == SpeculativeBackend::None) {
+            for (std::uint32_t batch = 1; batch <= max_concurrency; ++batch) { add_width(batch); }
+        } else if (speculative_backend == SpeculativeBackend::Mtp) {
+            const std::uint32_t first_window = mtp_policy == MtpDraftPolicy::Adaptive
+                                                   ? mtp_minimum_adaptive_window(draft_window)
+                                                   : draft_window;
+            for (std::uint32_t batch = 1; batch <= max_concurrency; ++batch) {
+                add_width(batch);
+                for (std::uint32_t w = first_window; w <= draft_window; ++w) {
+                    add_width(static_cast<std::uint64_t>(batch) * (w + 1U));
+                }
+            }
+            add_width(draft_window);
+            if (ngram_draft_window != 0) {
+                const std::uint32_t batch_limit =
+                    ngram_draft_window > 15U ? 1U : max_concurrency;
+                for (std::uint32_t batch = 1; batch <= batch_limit; ++batch) {
+                    add_width(static_cast<std::uint64_t>(batch) * (ngram_draft_window + 1U));
+                }
+            }
+        } else if (is_masked_draft_backend(speculative_backend)) {
+            for (std::uint32_t batch = 1; batch <= max_concurrency; ++batch) {
+                add_width(static_cast<std::uint64_t>(batch) * (draft_window + 1U));
+            }
+            if (ngram_draft_window != 0) {
+                const std::uint32_t batch_limit =
+                    ngram_draft_window > 15U ? 1U : max_concurrency;
+                for (std::uint32_t batch = 1; batch <= batch_limit; ++batch) {
+                    add_width(static_cast<std::uint64_t>(batch) * (ngram_draft_window + 1U));
+                }
+            }
+        }
+        add_width(std::min(prefill_chunk, capacity));
+        bool log_exl3_routes = true;
+#if defined(_MSC_VER)
+        {
+            char* buf     = nullptr;
+            std::size_t n = 0;
+            if (_dupenv_s(&buf, &n, "NINFER_EXL3_ROUTE_LOG") == 0 && buf != nullptr) {
+                if (buf[0] == '0' && buf[1] == '\0') { log_exl3_routes = false; }
+                std::free(buf);
+            }
+        }
+#else
+        if (const char* text = std::getenv("NINFER_EXL3_ROUTE_LOG");
+            text != nullptr && text[0] == '0' && text[1] == '\0') {
+            log_exl3_routes = false;
+        }
+#endif
+        (void)execution::warmup_exl3_parameters(parameters, warmup_widths, &device,
+                                                log_exl3_routes);
     }
     if (use_cuda_graph) {
         StartupPhaseScope graph_phase(startup_observer, StartupPhase::CudaGraphPrepare);

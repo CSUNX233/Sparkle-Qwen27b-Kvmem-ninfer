@@ -78,6 +78,37 @@ std::size_t ffn_workspace_bytes(const FfnParameters& parameters, std::int32_t fi
     }
     const auto& gu   = p.gate_up.weight;
     const auto& down = p.down.weight;
+    if (p.up && !is_gguf(gu.qtype)) {
+        const auto& up = p.up->weight;
+        WorkspaceLayoutBuilder layout;
+        (void)layout.alloc(DType::BF16, {gu.n, last});
+        {
+            auto silu_scope = layout.scope();
+            (void)layout.alloc(DType::BF16, {gu.n, last});
+            {
+                auto call = layout.scope();
+                (void)layout.alloc_bytes(ops::linear_workspace_capacity_bytes(
+                    gu.qtype, gu.n, gu.k, p.gate_up.policy, first, last));
+            }
+            (void)layout.alloc(DType::BF16, {up.n, last});
+            {
+                auto call = layout.scope();
+                (void)layout.alloc_bytes(ops::linear_workspace_capacity_bytes(
+                    up.qtype, up.n, up.k, p.up->policy, first, last));
+            }
+        }
+        if (mtp && !is_exl3(down.qtype)) {
+            (void)layout.alloc(DType::BF16, {down.n, last});
+            (void)layout.alloc_bytes(ops::linear_workspace_capacity_bytes(
+                down.qtype, down.n, down.k, p.down.policy, first, last));
+        } else {
+            auto call = layout.scope();
+            (void)layout.alloc_bytes(ops::linear_add_workspace_capacity_bytes(
+                down.qtype, down.n, down.k, residual_projection_policy(p.down, wide_verification),
+                first, last));
+        }
+        return layout.peak_bytes(1);
+    }
     if (is_gguf(gu.qtype)) {
         WorkspaceLayoutBuilder layout;
         const std::int32_t rows = p.up ? gu.n : gu.n / 2;
@@ -160,6 +191,33 @@ void ffn(const Tensor& hidden, const FfnParameters& parameters, Tensor& residual
     }
     const auto& gu   = p.gate_up.weight;
     const auto& down = p.down.weight;
+    if (p.up && !is_gguf(gu.qtype)) {
+        const auto& up    = p.up->weight;
+        Tensor activation = workspace.alloc(DType::BF16, {gu.n, columns});
+        {
+            auto silu_scope = workspace.scope();
+            Tensor gate_out = workspace.alloc(DType::BF16, {gu.n, columns});
+            {
+                auto call = workspace.scope();
+                ops::linear(hidden, gu, gate_out, p.gate_up.policy, workspace, stream);
+            }
+            Tensor up_out = workspace.alloc(DType::BF16, {up.n, columns});
+            {
+                auto call = workspace.scope();
+                ops::linear(hidden, up, up_out, p.up->policy, workspace, stream);
+            }
+            ops::silu_mul(gate_out, up_out, activation, stream);
+        }
+        if (mtp && !is_exl3(down.qtype)) {
+            Tensor delta = workspace.alloc(DType::BF16, {down.n, columns});
+            ops::linear(activation, down, delta, p.down.policy, workspace, stream);
+            ops::residual_add(delta, residual, stream);
+            return;
+        }
+        ops::linear_add(activation, down, residual,
+                        residual_projection_policy(p.down, wide_verification), workspace, stream);
+        return;
+    }
     if (is_gguf(gu.qtype)) {
         Tensor activation = workspace.alloc(DType::BF16, {p.up ? gu.n : gu.n / 2, columns});
         {

@@ -2,7 +2,7 @@ param(
     [ValidateSet('huihui','gsq','huihui-vision')][string]$Model,
     [ValidateSet('answer','carry-over')][string]$PenaltyScope,
     [ValidateSet('nvfp4','rk4v4')][string]$KVDType,
-    [ValidateSet('default','small')][string]$PoolPreset
+    [ValidateSet('default','small','12gb','12gb-extended','16gb','16gb-extended')][string]$PoolPreset
 )
 . (Join-Path $PSScriptRoot 'common.ps1')
 Initialize-LocalEnvironment
@@ -20,10 +20,9 @@ if ($Model) {
 if ($PenaltyScope) { $config | Add-Member -NotePropertyName AnswerPenaltyScope -NotePropertyValue $PenaltyScope -Force }
 if ($KVDType) { $config | Add-Member -NotePropertyName KVDType -NotePropertyValue $KVDType -Force }
 if ($PoolPreset) {
-    $config.DeviceKV = if ($PoolPreset -eq 'small') { 34560 } else { 36864 }
-    $config.RetrieveTokens = if ($PoolPreset -eq 'small') { 1536 } else { 3840 }
-    $config.SinkTokens = 12288; $config.RecentTokens = 19456
-    Write-Host 'Pool preset changes retrieval capacity. Logical context stays unchanged; validate recall before long tasks.'
+    Apply-PoolPreset $config $PoolPreset
+    if ($KVDType) { $config | Add-Member -NotePropertyName KVDType -NotePropertyValue $KVDType -Force }
+    Write-Host ('Pool preset ' + $PoolPreset + ' saved (DeviceKV=' + $config.DeviceKV + ', RetrieveTokens=' + $config.RetrieveTokens + '). Logical context stays unchanged; validate recall before long tasks.')
 }
 Write-LocalJson (Join-Path $script:ProjectRoot 'config/local.json') $config
 Write-Host 'Saved. Use start.cmd to start with the new setting. No service was launched.'

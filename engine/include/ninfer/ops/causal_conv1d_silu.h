@@ -59,4 +59,30 @@ void causal_conv1d_silu_snapshot(const Tensor& x, const Tensor& weight, Tensor& 
                                  const Tensor& snapshot_base_slots, Tensor& out,
                                  cudaStream_t stream);
 
+/**
+ * Split-output snapshot form for B independent sequences. `x` is contiguous BF16 [C,W,B],
+ * `weight` is contiguous BF16 [C,4], `conv_states` is contiguous BF16 [C,3,Slots] with
+ * Slots >= W*B, `initial_state_slots` and `snapshot_base_slots` are contiguous I32 [B], and
+ * `valid_columns` is either empty or contiguous I32 [B]. B=1 accepts every positive W; B=2..8
+ * accepts W=1..16. Outputs are contiguous BF16 [R_i,W,B] partitioned in row order as
+ * (2048, 2048, 4096) over C=8192 or (2048, 2048, 6144) over C=10240. Invalid-tail output columns
+ * are exact BF16 zero and do not mutate state.
+ */
+void causal_conv1d_silu_snapshot_split(const Tensor& x, const Tensor& weight, Tensor& conv_states,
+                                       const Tensor& valid_columns,
+                                       const Tensor& initial_state_slots,
+                                       const Tensor& snapshot_base_slots, Tensor& out0,
+                                       Tensor& out1, Tensor& out2, cudaStream_t stream);
+
+/**
+ * Split-output read-only replay-record form for B independent sequences. Evaluates the same
+ * depthwise causal width-4 convolution + SiLU as causal_conv1d_silu_snapshot_split from the
+ * initial windows selected by `initial_state_slots`, without mutating `conv_states` (which only
+ * requires Slots >= 1). Accepts W in [1,64] for B=1 and W in [1,16] for B=2..8.
+ */
+void causal_conv1d_silu_record_split(const Tensor& x, const Tensor& weight,
+                                     const Tensor& conv_states, const Tensor& valid_columns,
+                                     const Tensor& initial_state_slots, Tensor& out0, Tensor& out1,
+                                     Tensor& out2, cudaStream_t stream);
+
 } // namespace ninfer::ops

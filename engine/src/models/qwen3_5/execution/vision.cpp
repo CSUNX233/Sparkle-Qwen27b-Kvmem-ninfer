@@ -112,7 +112,18 @@ VisionWorkspaceLayout build_workspace_layout(const VisionConfig& config,
         dimension(std::uint64_t(config.spatial_merge_size) * config.spatial_merge_size);
     std::size_t qkv_bytes = 0, projection_bytes = 0, up_bytes = 0, down_bytes = 0;
     for (const auto& layer : parameters.layers) {
-        qkv_bytes = std::max(qkv_bytes, capacity(layer.qkv, minimum_patches, patches));
+        if (layer.qkv_split) {
+            WorkspaceLayoutBuilder split_layout;
+            (void)split_layout.alloc(DType::BF16, {dimension(config.hidden_size), patches});
+            std::size_t part_scratch = 0;
+            for (const auto& part : *layer.qkv_split) {
+                part_scratch = std::max(part_scratch, capacity(part, minimum_patches, patches));
+            }
+            if (part_scratch != 0) { (void)split_layout.alloc_bytes(part_scratch); }
+            qkv_bytes = std::max(qkv_bytes, split_layout.peak_bytes(1));
+        } else {
+            qkv_bytes = std::max(qkv_bytes, capacity(layer.qkv, minimum_patches, patches));
+        }
         projection_bytes =
             std::max(projection_bytes, capacity(layer.output, minimum_patches, patches));
         up_bytes   = std::max(up_bytes, capacity(layer.fc1, minimum_patches, patches));
@@ -360,7 +371,38 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
                 {
                     Tensor h = layout.attention_norm.bind(backing);
                     ops::layer_norm(x, block.norm1.weight, block.norm1.bias, 1.0e-6F, h, stream);
-                    project(h, block.qkv, qkv, layout.qkv_scratch);
+                    if (block.qkv_split) {
+                        WorkspaceArena scratch(layout.qkv_scratch.bind(backing));
+                        const std::int32_t plane = dimension(config_.hidden_size);
+                        const std::size_t row_bytes =
+                            static_cast<std::size_t>(plane) * dtype_size(DType::BF16);
+                        if (patches == 1) {
+                            for (std::size_t p = 0; p < 3; ++p) {
+                                auto call = scratch.scope();
+                                Tensor dst(static_cast<std::byte*>(qkv.data) + p * row_bytes,
+                                           DType::BF16, {plane, 1});
+                                const auto& w = (*block.qkv_split)[p];
+                                ops::linear(h, w.weight, dst, w.policy, scratch, stream);
+                            }
+                        } else {
+                            Tensor stage = scratch.alloc(DType::BF16, {plane, patches});
+                            for (std::size_t p = 0; p < 3; ++p) {
+                                {
+                                    auto call     = scratch.scope();
+                                    const auto& w = (*block.qkv_split)[p];
+                                    ops::linear(h, w.weight, stage, w.policy, scratch, stream);
+                                }
+                                auto* dst = static_cast<std::byte*>(qkv.data) + p * row_bytes;
+                                CUDA_CHECK(cudaMemcpy2DAsync(
+                                    dst, static_cast<std::size_t>(qkv.nb[1]), stage.data,
+                                    static_cast<std::size_t>(stage.nb[1]), row_bytes,
+                                    static_cast<std::size_t>(patches), cudaMemcpyDeviceToDevice,
+                                    stream));
+                            }
+                        }
+                    } else {
+                        project(h, block.qkv, qkv, layout.qkv_scratch);
+                    }
                 }
                 ops::add_bias(block.qkv_bias, qkv, stream);
                 const std::int32_t plane      = dimension(config_.hidden_size);

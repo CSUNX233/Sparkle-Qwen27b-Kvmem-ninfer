@@ -315,7 +315,11 @@ VisionParameters VisionWeightStream::window_parameters(const VisionParameters& h
         VisionBlockParameters& layer = out.layers[index];
         rebase(layer.norm1);
         rebase(layer.norm2);
-        rebase(layer.qkv);
+        if (layer.qkv_split) {
+            for (auto& part : *layer.qkv_split) { rebase(part); }
+        } else {
+            rebase(layer.qkv);
+        }
         rebase(layer.qkv_bias);
         rebase(layer.output);
         rebase(layer.fc1);
