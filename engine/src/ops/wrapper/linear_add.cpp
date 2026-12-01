@@ -5,6 +5,7 @@
 #include "ninfer/ops/residual_add.h"
 
 #include "ops/linear_add/bf16/bf16_linear_add_plan.h"
+#include "ops/linear/exl3/exl3_linear.h"
 #include "ops/linear/fp8/fp8_config.h"
 #include "ops/linear/fp8/fp8_format.h"
 #include "ops/linear/gguf/gguf_linear.h"
@@ -115,6 +116,10 @@ std::size_t linear_add_workspace_capacity_bytes(QType qtype, std::int32_t output
         const detail::GgufShape shape{qtype, output_rows, input_rows};
         return detail::gguf_project_workspace_bytes({&shape, 1}, min_tokens, max_tokens);
     }
+    if (is_exl3(qtype)) {
+        return detail::exl3_linear_workspace_capacity_bytes(output_rows, input_rows, policy,
+                                                            min_tokens, max_tokens);
+    }
     if (qtype == QType::T2_G128_FP16) {
         (void)linear_workspace_capacity_bytes(qtype, output_rows, input_rows, LinearPolicy::A16Only,
                                               min_tokens, max_tokens);
@@ -203,6 +208,10 @@ void linear_add(const Tensor& x, const Weight& w, Tensor& residual_out, LinearPo
 
     if (is_gguf(w.qtype)) {
         detail::gguf_linear_add(x, w, residual_out, ws, stream);
+        return;
+    }
+    if (is_exl3(w.qtype)) {
+        detail::exl3_linear_add(x, w, residual_out, policy, ws, stream);
         return;
     }
 
@@ -320,6 +329,13 @@ void linear_add(const Tensor& x, const Weight& w, Tensor& residual_out, LinearPo
     }
 
     throw std::invalid_argument("linear_add: unsupported weight format");
+}
+
+void linear_add_warmup(const Weight& w, std::int32_t tokens, bool log_route) {
+    if (tokens <= 0) { throw std::invalid_argument("linear_add warmup: tokens must be positive"); }
+    if (is_exl3(w.qtype)) {
+        detail::exl3_warmup_weight(w, tokens, /*add_residual=*/true, log_route);
+    }
 }
 
 } // namespace ninfer::ops

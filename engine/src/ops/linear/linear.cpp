@@ -2,6 +2,7 @@
 #include "ninfer/ops/linear.h"
 
 #include "ops/linear/bf16/bf16_dispatch.h"
+#include "ops/linear/exl3/exl3_linear.h"
 #include "ops/linear/fp8/fp8_dispatch.h"
 #include "ops/linear/gguf/gguf_linear.h"
 #include "ops/linear/nvfp4/nvfp4_dispatch.h"
@@ -84,6 +85,13 @@ void dispatch_linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy
         detail::gguf_linear(x, w, out, *workspace, stream);
         return;
     }
+    if (is_exl3(w.qtype)) {
+        if (workspace == nullptr) {
+            throw std::invalid_argument("linear: an EXL3 weight needs the workspace overload");
+        }
+        detail::exl3_linear(x, w, out, policy, *workspace, stream);
+        return;
+    }
     switch (w.qtype) {
     case QType::Q4_G64_FP16:
         detail::q4_dispatch(x, w, out, policy, stream);
@@ -136,6 +144,10 @@ std::size_t linear_workspace_capacity_bytes(QType qtype, std::int32_t output_row
         const detail::GgufShape shape{qtype, output_rows, input_rows};
         return detail::gguf_project_workspace_bytes({&shape, 1}, min_tokens, max_tokens);
     }
+    if (is_exl3(qtype)) {
+        return detail::exl3_linear_workspace_capacity_bytes(output_rows, input_rows, policy,
+                                                            min_tokens, max_tokens);
+    }
     switch (qtype) {
     case QType::Q4_G64_FP16:
         (void)detail::select_q4_launch(output_rows, input_rows, min_tokens, policy);
@@ -184,6 +196,13 @@ void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
 void linear(const Tensor& x, const Weight& w, Tensor& out, cudaStream_t stream) {
     validate_linear_semantics(x, w, out, LinearPolicy::A16Only);
     dispatch_linear(x, w, out, LinearPolicy::A16Only, nullptr, stream);
+}
+
+void linear_warmup(const Weight& w, std::int32_t tokens, bool log_route) {
+    if (tokens <= 0) { throw std::invalid_argument("linear warmup: tokens must be positive"); }
+    if (is_exl3(w.qtype)) {
+        detail::exl3_warmup_weight(w, tokens, /*add_residual=*/false, log_route);
+    }
 }
 
 } // namespace ninfer::ops

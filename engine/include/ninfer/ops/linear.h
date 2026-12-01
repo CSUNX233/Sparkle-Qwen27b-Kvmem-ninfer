@@ -103,8 +103,10 @@ inline constexpr std::int32_t kCublasPrefillMinTokens = 512;
  *
  * @par Supported execution domain
  * Registered execution uses RowSplit Q4_G64_FP16, Q5_G64_FP16, Q6_G64_FP16, or Q8_G32_FP16 weights
- * with FP16 scales, block-scaled NVFP4 weights, row-scaled FP8_E4M3FN_ROW_BF16 weights, plus
- * registered contiguous BF16 problems. Each format owns a finite registry of exact physical
+ * with FP16 scales, block-scaled NVFP4 weights, row-scaled FP8_E4M3FN_ROW_BF16 weights,
+ * Exl3Trellis EXL3_MUL1 weights (`N % 128 == 0`, `K % 128 == 0`, admitted `k2` in `Weight.group`,
+ * workspace-bearing overload required), GGUF block matrices, plus registered contiguous BF16
+ * problems. Each format owns a finite registry of exact physical
  * weight problems and selects its kernel internally; a valid encoding and alignment do not imply
  * arbitrary N/K support. FP8 currently registers `[N,K]` in `{[14336,5120], [16384,5120],
  * [34816,5120], [248320,5120], [5120,6144], [5120,17408]}` at every positive T. The current NVFP4
@@ -166,5 +168,12 @@ void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,
  * @param[in] stream CUDA stream on which execution is enqueued.
  */
 void linear(const Tensor& x, const Weight& w, Tensor& out, cudaStream_t stream);
+
+/**
+ * Pre-warms and caches any format-specific launch plan required before CUDA Graph capture for
+ * `w` at column extent `tokens`. Formats with static launch dispatch are a validated no-op.
+ * Must be called outside CUDA stream capture.
+ */
+void linear_warmup(const Weight& w, std::int32_t tokens, bool log_route = false);
 
 } // namespace ninfer::ops
