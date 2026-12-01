@@ -34,6 +34,11 @@ if ($cfg.PSObject.Properties['PrefillChunk']) {
     $prefillChunk = [int]$cfg.PrefillChunk
     if ($prefillChunk -lt 1) { throw 'PrefillChunk must be a positive integer.' }
 }
+$cudaGraphAllowanceMiB = 64
+if ($cfg.PSObject.Properties['CudaGraphAllowanceMiB'] -and $null -ne $cfg.CudaGraphAllowanceMiB) {
+    $cudaGraphAllowanceMiB = [int]$cfg.CudaGraphAllowanceMiB
+    if ($cudaGraphAllowanceMiB -lt 0) { throw 'CudaGraphAllowanceMiB must be a non-negative integer.' }
+}
 $exl3Int8Mode = $null
 if ($cfg.PSObject.Properties['Exl3Int8Mode'] -and $null -ne $cfg.Exl3Int8Mode) {
     $exl3Int8Mode = [string]$cfg.Exl3Int8Mode
@@ -87,7 +92,7 @@ try {
     if ($null -ne $exl3RouteLog) { $env:NINFER_EXL3_ROUTE_LOG = if ($exl3RouteLog) { '1' } else { '0' } }
     $engineArgs=@($model,'--model-id',$cfg.ModelId,'--chat-template',(Join-Path $PSScriptRoot 'templates/chat_template_qwen3.8-enhanced.jinja'),
         '--max-context',[string]$cfg.MaxContext,'--kv-capacity',[string]$cfg.DeviceKV,'--max-concurrency','1','--max-shared-prefixes','0',
-        '--kv-dtype',$kvDType,'--host-kv-mib',[string]$cfg.HostKVMiB,'--cuda-graph-allowance-mib','64','--prefill-chunk',[string]$prefillChunk,
+        '--kv-dtype',$kvDType,'--host-kv-mib',[string]$cfg.HostKVMiB,'--cuda-graph-allowance-mib',[string]$cudaGraphAllowanceMiB,'--prefill-chunk',[string]$prefillChunk,
         '--spec','mtp','--draft-tokens',[string]$draftTokens,'--default-max-tokens','0','--kv-lease-growth',
         '--default-reasoning-effort',$cfg.ReasoningEffort,'--presence-penalty','1.0','--post-thinking-sampler','temp=0.7,top_p=0.95,presence=1.0',
         '--recover-invariant-failures','--context-cache-policy','rolling','--release-diverged-checkpoints','--recency-eviction',
