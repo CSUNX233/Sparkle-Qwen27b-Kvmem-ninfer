@@ -6,6 +6,12 @@ ninfer_add_test(ninfer_artifact_permute_row_split_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_permute_row_split.cpp"
   LIBRARIES ninfer_artifact)
 
+# Host-only standalone test: verifies EXL3 mul1 format/layout parsing, geometry, Weight ABI,
+# and pure-CPU Python-to-C++ artifact round-trip without requiring a CUDA device.
+ninfer_add_test(ninfer_artifact_exl3_trellis_test STANDALONE
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_exl3_trellis.cpp"
+  LIBRARIES ninfer_artifact)
+
 set_tests_properties(
   ninfer_artifact_permute_row_split_test
   PROPERTIES SKIP_RETURN_CODE 77)
@@ -37,6 +43,10 @@ endif()
 add_test(NAME ninfer_artifact_writer_interop_test
   COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_LIST_DIR}/writer_interop.py"
     $<TARGET_FILE:ninfer_artifact_materialization_test>)
+
+add_test(NAME ninfer_artifact_exl3_writer_interop_test
+  COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_LIST_DIR}/writer_interop.py"
+    $<TARGET_FILE:ninfer_artifact_exl3_trellis_test>)
 
 set_tests_properties(
   ninfer_artifact_writer_interop_test

@@ -15,8 +15,10 @@ from typing import Sequence
 
 
 from .formats import (
+    EXL3_FORMATS,
     GGUF_FORMATS,
     DirectFormat,
+    Exl3Format,
     Fp8RowFormat,
     GgufFormat,
     Nvfp4Format,
@@ -89,6 +91,22 @@ class RowScaleGeometry:
     payload_bytes: int
 
 
+@dataclass(frozen=True, slots=True)
+class Exl3TrellisGeometry:
+    """Three whole-matrix planes of an EXL3 mul1 tensor: trellis grid, suh (fp16[K]), svh (fp16[N])."""
+
+    n: int
+    k: int
+    k2: int
+    tile_u16: int
+    codes_bytes: int
+    suh_offset: int
+    suh_bytes: int
+    svh_offset: int
+    svh_bytes: int
+    payload_bytes: int
+
+
 CONTIGUOUS_LE_V1 = Layout("contiguous_le_v1", 256, frozenset(("bf16", "fp32", "int32")))
 ROW_SPLIT_K128_V1 = Layout(
     "row_split_k128_v1",
@@ -106,6 +124,7 @@ ROW_SCALE_V1 = Layout(
     frozenset(("fp8_e4m3fn_row_bf16",)),
 )
 GGUF_BLOCKS_V1 = Layout("gguf_blocks_v1", 256, frozenset(GGUF_FORMATS))
+EXL3_TRELLIS_V1 = Layout("exl3_trellis_v1", 256, frozenset(EXL3_FORMATS))
 
 LAYOUTS = MappingProxyType(
     {
@@ -116,6 +135,7 @@ LAYOUTS = MappingProxyType(
             BLOCK_SCALE_K16_M128X4_V1,
             ROW_SCALE_V1,
             GGUF_BLOCKS_V1,
+            EXL3_TRELLIS_V1,
         )
     }
 )
@@ -295,6 +315,37 @@ def gguf_blocks_geometry(
     )
 
 
+def exl3_trellis_geometry(
+    format: str | Exl3Format, shape: Sequence[int]
+) -> Exl3TrellisGeometry:
+    spec = _format(format)
+    if not isinstance(spec, Exl3Format):
+        raise ValueError("exl3_trellis_v1 requires an EXL3 mul1 format")
+    n, k = _shape(shape, rank=2)
+    if n % 128 != 0 or k % 16 != 0:
+        raise ValueError(
+            f"exl3_trellis_v1 requires N divisible by 128 and K divisible by 16, got [{n}, {k}]"
+        )
+    tile_u16 = spec.tile_u16
+    codes_bytes = (k // 16) * (n // 16) * tile_u16 * 2
+    suh_offset = align_up(codes_bytes, PLANE_ALIGNMENT)
+    suh_bytes = k * 2
+    svh_offset = align_up(suh_offset + suh_bytes, PLANE_ALIGNMENT)
+    svh_bytes = n * 2
+    return Exl3TrellisGeometry(
+        n=n,
+        k=k,
+        k2=spec.k2,
+        tile_u16=tile_u16,
+        codes_bytes=codes_bytes,
+        suh_offset=suh_offset,
+        suh_bytes=suh_bytes,
+        svh_offset=svh_offset,
+        svh_bytes=svh_bytes,
+        payload_bytes=svh_offset + svh_bytes,
+    )
+
+
 def encoded_size(
     layout: str | Layout,
     format: str | NumericFormat,
@@ -334,4 +385,8 @@ def encoded_size(
         if not isinstance(numeric_spec, GgufFormat):
             raise ValueError("gguf_blocks_v1 requires a ggml block format")
         return gguf_blocks_geometry(numeric_spec, shape).payload_bytes
+    if layout_spec is EXL3_TRELLIS_V1:
+        if not isinstance(numeric_spec, Exl3Format):
+            raise ValueError("exl3_trellis_v1 requires an EXL3 mul1 format")
+        return exl3_trellis_geometry(numeric_spec, shape).payload_bytes
     raise ValueError(f"unsupported tensor layout: {layout_spec.name!r}")

@@ -36,10 +36,38 @@ enum class QType : std::uint16_t {
     GGUF_IQ1_M   = 22,
     GGUF_IQ4_NL  = 23,
     GGUF_IQ4_XS  = 24,
+    // EXL3 (QTIP trellis, mul1 codebook) quantization. The half-bit rate k2 = tile_u16 / 8
+    // (2 * K_int + half_k, admitted set {3, 4, 5, 6, 7, 8, 10, 12}) rides in Weight.group.
+    // qdata holds the [k/16, n/16, 8*k2] uint16 trellis grid, qhigh holds suh (k fp16),
+    // and scales holds svh (n fp16).
+    EXL3_MUL1 = 25,
 };
 
 [[nodiscard]] constexpr bool is_gguf(QType format) {
     return format >= QType::GGUF_Q8_0 && format <= QType::GGUF_IQ4_XS;
+}
+
+[[nodiscard]] constexpr bool is_exl3(QType format) { return format == QType::EXL3_MUL1; }
+
+// Admitted EXL3 mul1 half-bit rates: integer K=2..6 (k2=4,6,8,10,12) and half-integer
+// 1.5/2.5/3.5 bpw (k2=3,5,7).
+[[nodiscard]] constexpr bool is_valid_exl3_k2(std::uint64_t k2) {
+    switch (k2) {
+    case 3:
+    case 4:
+    case 5:
+    case 6:
+    case 7:
+    case 8:
+    case 10:
+    case 12: return true;
+    default: return false;
+    }
+}
+
+// Number of uint16 words per 16x16 trellis tile (8 * k2) for an admitted k2; zero otherwise.
+[[nodiscard]] constexpr std::uint64_t exl3_tile_words(std::uint64_t k2) {
+    return is_valid_exl3_k2(k2) ? k2 * 8 : 0;
 }
 
 struct GgufBlockShape {
@@ -81,6 +109,10 @@ enum class QuantLayout : std::uint16_t {
     RowSplitPanel = 4,
     // Rows of whole ggml blocks, as a GGUF stores them.
     GgufBlocks = 5,
+    // EXL3 trellis grid: [k/16, n/16, 8*k2] uint16 tiles, followed by aligned suh (k fp16) and
+    // aligned svh (n fp16). Tiles have no per-row addressing and couple 128-wide output Hadamard
+    // blocks, so views bind the complete parent only.
+    Exl3Trellis = 6,
 };
 
 // Rows per stored panel. Four 32-byte records is exactly one 128-byte line, which is all the

@@ -25,6 +25,8 @@ See docs/MODIFICATIONS.md and SOURCE_PROVENANCE.json.
 
 DeepSeek Harness / dsh: Copyright (c) 2026 DeepSeek, MIT.
 Modified dsh files retain MIT terms; copies are in licenses/.
+ExLlamaV3 (EXL3 mul1 trellis format/dequantization constants): Copyright (c) 2025 Turboderp, MIT.
+Full MIT license text is in licenses/exllamav3-MIT.txt.
 Vendored engine components retain their individual license/notice files
 under engine/third_party/. Do not remove those notices when redistributing.
 

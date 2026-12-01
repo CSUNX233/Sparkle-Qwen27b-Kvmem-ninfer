@@ -77,9 +77,13 @@ std::uint64_t weight_element_count(std::span<const std::uint64_t> shape) {
 }
 
 WeightGeometry weight_geometry(QType format, QuantLayout layout,
-                               std::span<const std::uint64_t> shape, std::uint64_t divisors) {
+                               std::span<const std::uint64_t> shape, std::uint64_t divisors,
+                               std::uint64_t exl3_k2) {
     if (divisors == 0 || (divisors != 1 && format != QType::NVFP4)) {
         throw std::invalid_argument("only an NVFP4 plane carries more than one divisor");
+    }
+    if (exl3_k2 != 0 && format != QType::EXL3_MUL1) {
+        throw std::invalid_argument("only an EXL3_MUL1 plane carries an EXL3 k2 rate");
     }
     WeightGeometry out;
     out.format        = format;
@@ -158,6 +162,21 @@ WeightGeometry weight_geometry(QType format, QuantLayout layout,
         out.scale_bytes_per_row = k / 16;
         out.code_bytes          = out.elements / 2;
         out.scale_offset        = aligned(out.code_bytes, 256);
+    } else if (layout == QuantLayout::Exl3Trellis) {
+        const auto tile = exl3_tile_words(exl3_k2);
+        if (format != QType::EXL3_MUL1 || !tile || n % 128 || k % 16) {
+            throw std::invalid_argument(
+                "Exl3Trellis requires EXL3_MUL1 with an admitted k2, N%128=0, and K%16=0");
+        }
+        // Whole-plane trellis grid [k/16, n/16, 8*k2] uint16, followed by 256-aligned suh (k fp16)
+        // in high_* and 256-aligned svh (n fp16) in scale_*. group_size carries k2 for runtime
+        // dispatch (copied into Weight.group by native_weight).
+        out.group_size          = exl3_k2;
+        out.scale_bytes_per_row = 2;
+        out.code_bytes          = mul(k / 16, mul(n / 16, mul(tile, 2)));
+        out.high_offset         = aligned(out.code_bytes, 256);
+        out.high_bytes          = mul(k, 2);
+        out.scale_offset        = add(out.high_offset, aligned(out.high_bytes, 256));
     } else {
         throw std::invalid_argument("unknown quantized weight layout");
     }
@@ -211,6 +230,9 @@ bool is_complete_weight(const WeightView& view) {
 
 std::uint64_t weight_scale_offset(const WeightGeometry& geometry, std::uint64_t row,
                                   std::uint64_t group) {
+    if (geometry.layout == QuantLayout::Exl3Trellis) {
+        throw std::invalid_argument("EXL3 trellis scales (svh) are per-row, not k-grouped");
+    }
     if (geometry.shape.size() != 2 || !geometry.group_size || row >= geometry.shape[0] ||
         group >= geometry.padded_columns / geometry.group_size) {
         throw std::invalid_argument("weight scale coordinate exceeds its parent");
@@ -227,6 +249,10 @@ WeightRowPlanes weight_row_planes(const WeightRegion& region) {
     validate_region(region);
     const auto& parent = *region.parent;
     const auto& g      = parent.geometry;
+    if (g.layout == QuantLayout::Exl3Trellis) {
+        throw std::invalid_argument(
+            "EXL3 trellis grids have no row addressing; bind the complete parent");
+    }
     if (!parent.data || g.shape.size() != 2 || region.begin % g.shape[1] ||
         region.end % g.shape[1]) {
         throw std::invalid_argument("row view requires resident complete logical rows");
@@ -288,6 +314,22 @@ Weight native_weight(const WeightView& view, float input_divisor) {
     out.k = out.shape[1] = out.padded_shape[1] = dimension(view.shape[1]);
     if (g.layout == QuantLayout::Contiguous) {
         out.qdata = region.parent->data + mul(region.begin, word_bytes(g.format));
+        return out;
+    }
+    if (g.layout == QuantLayout::Exl3Trellis) {
+        if (!is_complete_weight(view)) {
+            throw std::invalid_argument("an EXL3 trellis parent cannot be bound partially");
+        }
+        out.qdata       = region.parent->data;
+        out.qhigh       = region.parent->data + g.high_offset;
+        out.scales      = region.parent->data + g.scale_offset;
+        out.group_size  = static_cast<std::uint32_t>(g.group_size);
+        out.group       = dimension(g.group_size);
+        out.scale_dtype = DType::FP16;
+        out.scale_ne[0] = dimension(g.shape[0]);
+        out.scale_nb[0] = 2;
+        out.scale_nb[1] = out.scale_nb[2] = out.scale_nb[3] =
+            static_cast<std::int64_t>(g.scale_bytes);
         return out;
     }
     if (g.shape.size() != 2 || view.shape[1] != g.shape[1]) {
