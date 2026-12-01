@@ -130,6 +130,11 @@ public:
                is_gguf(input.weight.parts.front().parent->geometry.format);
     }
 
+    static bool exl3(const ops::WeightInput& input) {
+        return !input.weight.parts.empty() && input.weight.parts.front().parent != nullptr &&
+               is_exl3(input.weight.parts.front().parent->geometry.format);
+    }
+
     DenseParameters dense(const DenseWeights& w) const {
         if (const auto gate = model_.rotated_input(w.gate); gguf(gate)) {
             return with_context(model_.weight(w.gate).name, [&] {
@@ -138,6 +143,23 @@ public:
                 DenseParameters out;
                 if (ops::joins(inputs)) {
                     out.gate_up = ops::prepare_linear_swiglu_weight(gate, up);
+                } else {
+                    out.gate_up = ops::prepare_linear_weight(gate);
+                    out.up      = ops::prepare_linear_weight(up);
+                }
+                out.down                  = rotated_linear(w.down);
+                out.verify_gate_up_policy = out.gate_up.policy;
+                return out;
+            });
+        }
+        if (const auto gate = model_.rotated_input(w.gate);
+            exl3(gate) || exl3(model_.rotated_input(w.up)) || exl3(model_.rotated_input(w.down))) {
+            return with_context(model_.weight(w.gate).name, [&] {
+                const auto up = model_.rotated_input(w.up);
+                const std::array inputs{gate, up};
+                DenseParameters out;
+                if (ops::joins(inputs)) {
+                    out.gate_up = ops::prepare_linear_weight(inputs);
                 } else {
                     out.gate_up = ops::prepare_linear_weight(gate);
                     out.up      = ops::prepare_linear_weight(up);
@@ -254,6 +276,9 @@ public:
             },
             projection);
         const auto& geometry = model_.weight(query).view.parts.front().parent->geometry;
+        if (geometry.layout == QuantLayout::Exl3Trellis) {
+            return {weight.qdata, static_cast<std::size_t>(geometry.code_bytes)};
+        }
         const auto row_bytes = geometry.layout == QuantLayout::Contiguous
                                    ? std::uint64_t(weight.k) * dtype_size(DType::BF16)
                                    : geometry.code_bytes_per_row;

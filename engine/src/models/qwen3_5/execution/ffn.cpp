@@ -97,6 +97,43 @@ std::size_t ffn_workspace_bytes(const FfnParameters& parameters, std::int32_t fi
         }
         return layout.peak_bytes(1);
     }
+    if (is_exl3(gu.qtype) || is_exl3(down.qtype)) {
+        WorkspaceLayoutBuilder layout;
+        const std::int32_t inter = p.up ? gu.n : gu.n / 2;
+        (void)layout.alloc(DType::BF16, {inter, last});
+        {
+            auto gate_up_scope = layout.scope();
+            if (p.up) {
+                (void)layout.alloc(DType::BF16, {gu.n, last});
+                (void)layout.alloc(DType::BF16, {p.up->weight.n, last});
+                {
+                    auto call = layout.scope();
+                    (void)layout.alloc_bytes(ops::linear_workspace_capacity_bytes(
+                        gu.qtype, gu.n, gu.k, p.gate_up.policy, first, last));
+                }
+                {
+                    auto call = layout.scope();
+                    (void)layout.alloc_bytes(ops::linear_workspace_capacity_bytes(
+                        p.up->weight.qtype, p.up->weight.n, p.up->weight.k, p.up->policy, first,
+                        last));
+                }
+            } else {
+                (void)layout.alloc(DType::BF16, {gu.n, last});
+                (void)layout.alloc_bytes(ops::linear_workspace_capacity_bytes(
+                    gu.qtype, gu.n, gu.k, p.gate_up.policy, first, last));
+            }
+        }
+        if (mtp && !is_exl3(down.qtype)) {
+            (void)layout.alloc(DType::BF16, {down.n, last});
+            (void)layout.alloc_bytes(ops::linear_workspace_capacity_bytes(
+                down.qtype, down.n, down.k, p.down.policy, first, last));
+        } else {
+            auto call = layout.scope();
+            (void)layout.alloc_bytes(ops::linear_add_workspace_capacity_bytes(
+                down.qtype, down.n, down.k, p.down.policy, first, last));
+        }
+        return layout.peak_bytes(1);
+    }
     WorkspaceLayoutBuilder layout;
     if (mtp || gu.qtype == QType::Q6_G64_FP16) {
         (void)layout.alloc(DType::BF16, {gu.n, last});
@@ -170,6 +207,42 @@ void ffn(const Tensor& hidden, const FfnParameters& parameters, Tensor& residual
             } else {
                 ops::linear_swiglu(hidden, gu, activation, p.gate_up.policy, workspace, stream);
             }
+        }
+        ops::linear_add(activation, down, residual, p.down.policy, workspace, stream);
+        return;
+    }
+    if (is_exl3(gu.qtype) || is_exl3(down.qtype)) {
+        const std::int32_t inter = p.up ? gu.n : gu.n / 2;
+        Tensor activation        = workspace.alloc(DType::BF16, {inter, columns});
+        {
+            auto gate_up_scope = workspace.scope();
+            if (p.up) {
+                Tensor gate = workspace.alloc(DType::BF16, {gu.n, columns});
+                Tensor up   = workspace.alloc(DType::BF16, {p.up->weight.n, columns});
+                {
+                    auto call = workspace.scope();
+                    ops::linear(hidden, gu, gate, p.gate_up.policy, workspace, stream);
+                }
+                {
+                    auto call = workspace.scope();
+                    ops::linear(hidden, p.up->weight, up, p.up->policy, workspace, stream);
+                }
+                ops::silu_mul(gate, up, activation, stream);
+            } else {
+                Tensor gate_up = workspace.alloc(DType::BF16, {gu.n, columns});
+                {
+                    auto call = workspace.scope();
+                    ops::linear(hidden, gu, gate_up, p.gate_up.policy, workspace, stream);
+                }
+                ops::silu_mul(gate_up.slice(0, 0, inter), gate_up.slice(0, inter, inter),
+                              activation, stream);
+            }
+        }
+        if (mtp && !is_exl3(down.qtype)) {
+            Tensor delta = workspace.alloc(DType::BF16, {down.n, columns});
+            ops::linear(activation, down, delta, p.down.policy, workspace, stream);
+            ops::residual_add(delta, residual, stream);
+            return;
         }
         ops::linear_add(activation, down, residual, p.down.policy, workspace, stream);
         return;

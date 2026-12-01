@@ -131,12 +131,42 @@ SingleProjectionWeight single(std::span<const WeightInput> inputs) {
                 "an input gather must be INT32 [K]");
         result.weight.input_columns = static_cast<const std::int32_t*>(columns.data);
     }
+    if (is_exl3(result.weight.qtype)) {
+        require(result.hadamard_signs.data == nullptr,
+                "EXL3 weight must not carry external Hadamard signs");
+        require(result.weight.input_columns == nullptr,
+                "EXL3 weight does not support input_columns gather");
+    }
     return result;
 }
 
 bool gguf_parent(const WeightInput& input) {
     return !input.weight.parts.empty() && input.weight.parts.front().parent != nullptr &&
            is_gguf(input.weight.parts.front().parent->geometry.format);
+}
+
+bool exl3_parent(const WeightInput& input) {
+    return !input.weight.parts.empty() && input.weight.parts.front().parent != nullptr &&
+           is_exl3(input.weight.parts.front().parent->geometry.format);
+}
+
+// EXL3 parts of an input projection; keep separate parents/bitrates unmerged so each part
+// routes through ops::linear with its exact k2 rate and 128-dim Hadamard input transform.
+Exl3ProjectionWeights exl3_projection(std::span<const WeightInput> inputs,
+                                      std::span<const std::int32_t> outputs,
+                                      std::span<const std::int32_t> rows) {
+    Exl3ProjectionWeights result;
+    result.parts.reserve(inputs.size());
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        require(exl3_parent(inputs[i]), "input projection: EXL3 parts cannot mix formats");
+        auto part = single(inputs.subspan(i, 1));
+        result.parts.push_back({part.weight, outputs[i], rows[i]});
+    }
+    require(common_signs(inputs).data == nullptr,
+            "EXL3 input projection must not carry external Hadamard signs");
+    result.policy         = common_policy(inputs);
+    result.hadamard_signs = {};
+    return result;
 }
 
 // GGUF parts of a fused input projection, merged where consecutive logical inputs continue one
@@ -194,6 +224,19 @@ ProjectionWeights input_projection(std::span<const WeightInput, 4> inputs, bool 
         const std::array<std::int32_t, 4> outputs{0, 0, 0, 1};
         const std::array<std::int32_t, 4> rows{0, q, q + k, 0};
         return gguf_projection(inputs, outputs, rows);
+    }
+    if (std::any_of(inputs.begin(), inputs.end(), exl3_parent)) {
+        require(dense, "input projection: EXL3 parts need the dense geometry");
+        const auto q = static_cast<std::int32_t>(matrix(inputs[0])[0]);
+        const auto k = static_cast<std::int32_t>(matrix(inputs[1])[0]);
+        if (attention) {
+            const std::array<std::int32_t, 4> outputs{0, 2, 1, 3};
+            const std::array<std::int32_t, 4> rows{0, 0, 0, 0};
+            return exl3_projection(inputs, outputs, rows);
+        }
+        const std::array<std::int32_t, 4> outputs{0, 0, 0, 1};
+        const std::array<std::int32_t, 4> rows{0, q, q + k, 0};
+        return exl3_projection(inputs, outputs, rows);
     }
     const auto joined = concatenate_rows(inputs);
     if (contiguous(joined)) {

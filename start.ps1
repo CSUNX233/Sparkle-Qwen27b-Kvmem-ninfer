@@ -24,11 +24,21 @@ if ($cfg.PSObject.Properties['VisionGPU']) {
     $visionGPU = $cfg.VisionGPU
 }
 if ($visionCPU -and $visionGPU) { throw 'Choose only one of VisionCPU or VisionGPU.' }
+$draftTokens = 3
+if ($cfg.PSObject.Properties['DraftTokens']) {
+    if ($cfg.DraftTokens -isnot [int] -and $cfg.DraftTokens -isnot [long]) { throw 'DraftTokens must be an integer between 1 and 16.' }
+    $draftTokens = [int]$cfg.DraftTokens
+    if ($draftTokens -lt 1 -or $draftTokens -gt 16) { throw 'DraftTokens must be between 1 and 16.' }
+}
+$exl3Int8Mode = 'auto'
+if ($cfg.PSObject.Properties['Exl3Int8Mode']) { $exl3Int8Mode = [string]$cfg.Exl3Int8Mode }
+if ($exl3Int8Mode -notin @('auto', '0', '1', '2')) { throw 'Exl3Int8Mode must be auto, 0, 1, or 2.' }
 $engine = Resolve-ProjectPath $cfg.EnginePath
 $model = Resolve-ProjectPath $cfg.ModelPath
 if (-not (Test-Path -LiteralPath $engine) -or -not (Test-Path -LiteralPath $model)) { throw 'Engine/model missing. Run setup.ps1 first.' }
 $launchMutex = Enter-LaunchMutex
 $previousPenaltyScope = [Environment]::GetEnvironmentVariable('NINFER_POST_THINKING_PENALTY_SCOPE', 'Process')
+$previousExl3Int8Mode = [Environment]::GetEnvironmentVariable('NINFER_EXL3_INT8_MODE', 'Process')
 $anchorDefaults = @{ NINFER_C2_ROLLING_ANCHOR = '1'; NINFER_C2_CONSUME_ANCHOR = '1'; NINFER_KV_DEMOTE_BATCH = '32' }
 $previousAnchors = @{}
 foreach ($name in $anchorDefaults.Keys) { $previousAnchors[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
@@ -41,6 +51,7 @@ $records = New-Object 'System.Collections.Generic.List[object]'
 try {
     $env:CUDA_MODULE_LOADING='LAZY'
     $env:NINFER_POST_THINKING_PENALTY_SCOPE=$penaltyScope
+    if ($exl3Int8Mode -ne 'auto') { $env:NINFER_EXL3_INT8_MODE=$exl3Int8Mode }
     $env:NINFER_KVMEM_INDEX_HOST='1'
     $env:NINFER_KV_RING='1'
     $env:NINFER_KV_WINDOW=[string]$cfg.RecentTokens
@@ -64,7 +75,7 @@ try {
     $engineArgs=@($model,'--model-id',$cfg.ModelId,'--chat-template',(Join-Path $PSScriptRoot 'templates/chat_template_qwen3.8-enhanced.jinja'),
         '--max-context',[string]$cfg.MaxContext,'--kv-capacity',[string]$cfg.DeviceKV,'--max-concurrency','1','--max-shared-prefixes','0',
         '--kv-dtype',$kvDType,'--host-kv-mib',[string]$cfg.HostKVMiB,'--cuda-graph-allowance-mib','64','--prefill-chunk','128',
-        '--spec','mtp','--draft-tokens','3','--default-max-tokens','0','--kv-lease-growth',
+        '--spec','mtp','--draft-tokens',[string]$draftTokens,'--default-max-tokens','0','--kv-lease-growth',
         '--default-reasoning-effort',$cfg.ReasoningEffort,'--presence-penalty','1.0','--post-thinking-sampler','temp=0.7,top_p=0.95,presence=1.0',
         '--recover-invariant-failures','--context-cache-policy','rolling','--release-diverged-checkpoints','--recency-eviction',
         '--host-state-slots','8','--auto-long-anchors','--long-anchor-spacing','49152','--max-long-anchors-per-continuation','2',
@@ -125,6 +136,7 @@ try {
 }
 } finally {
     [Environment]::SetEnvironmentVariable('NINFER_POST_THINKING_PENALTY_SCOPE', $previousPenaltyScope, 'Process')
+    [Environment]::SetEnvironmentVariable('NINFER_EXL3_INT8_MODE', $previousExl3Int8Mode, 'Process')
     foreach ($name in $previousAnchors.Keys) { [Environment]::SetEnvironmentVariable($name, $previousAnchors[$name], 'Process') }
     $launchMutex.ReleaseMutex()
     $launchMutex.Dispose()

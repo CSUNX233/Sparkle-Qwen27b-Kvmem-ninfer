@@ -49,23 +49,46 @@ bool read_env_int(const char* name, int& out) {
 }
 
 int int8_max_k_for_device(const DeviceState& st) {
-    int env_max_k = 0;
-    if (read_env_int("EXL3_INT8_GEMV_MAX_K", env_max_k) && env_max_k > 0) {
-        return exl3_min(env_max_k, 6);
-    }
+    static const int env_max_k = []() {
+        int val = 0;
+        return (read_env_int("EXL3_INT8_GEMV_MAX_K", val) && val > 0) ? exl3_min(val, 6) : 0;
+    }();
+    if (env_max_k > 0) { return env_max_k; }
     return (st.cc == kCcHopper || st.cc == kCcBlackwell) ? 6 : 5;
 }
 
+int env_int8_mode_cached() {
+    static const int cached = []() {
+        int env_mode = -1;
+        if (read_env_int("NINFER_EXL3_INT8_MODE", env_mode) ||
+            read_env_int("EXL3_INT8_GEMV", env_mode)) {
+            if (env_mode <= 0) return static_cast<int>(Int8Mode::Disabled);
+            if (env_mode == 1) return static_cast<int>(Int8Mode::Residual);
+            return static_cast<int>(Int8Mode::Plain);
+        }
+        return -1;
+    }();
+    return cached;
+}
+
 int gemv_fp16_env_mode() {
-    int mode = 1;
-    if (read_env_int("EXL3_GEMV", mode)) return mode;
-    return 1;
+    static const int cached = []() {
+        int mode = 1;
+        if (read_env_int("EXL3_GEMV", mode)) return mode;
+        return 1;
+    }();
+    return cached;
 }
 
 int reconstruct_threshold_m() {
-    int thresh = 65; // T <= 64 -> exl3_gemm (shapes 1..7), T >= 65 (incl. prefill chunk 128) -> chunked cuBLAS
-    if (read_env_int("NINFER_EXL3_RECONSTRUCT_THRESHOLD", thresh) && thresh >= 1) { return thresh; }
-    return 65;
+    static const int cached = []() {
+        int thresh = 65; // T <= 64 -> exl3_gemm (shapes 1..7), T >= 65 (incl. prefill chunk 128) -> chunked cuBLAS
+        if (read_env_int("NINFER_EXL3_RECONSTRUCT_THRESHOLD", thresh) && thresh >= 1) {
+            return thresh;
+        }
+        return 65;
+    }();
+    return cached;
 }
 
 bool int8_trace_enabled() {
@@ -494,13 +517,8 @@ Int8Mode resolve_int8_mode(int device) {
     if (ov == static_cast<int>(Int8Mode::Residual)) return Int8Mode::Residual;
     if (ov == static_cast<int>(Int8Mode::Plain)) return Int8Mode::Plain;
 
-    int env_mode = -1;
-    if (read_env_int("NINFER_EXL3_INT8_MODE", env_mode) ||
-        read_env_int("EXL3_INT8_GEMV", env_mode)) {
-        if (env_mode <= 0) return Int8Mode::Disabled;
-        if (env_mode == 1) return Int8Mode::Residual;
-        return Int8Mode::Plain;
-    }
+    const int env_mode = env_int8_mode_cached();
+    if (env_mode >= 0) { return static_cast<Int8Mode>(env_mode); }
 
     const DeviceState& st = Exl3Context::instance().ensure_initialized(device);
     // RFC Task 1.1: auto ON (Mode 1 residual fidelity) on Hopper/Blackwell; auto OFF on Ampere/Ada.
@@ -603,6 +621,14 @@ LaunchPlan exl3_warmup_shape(int m, int k, int n, int k2, bool add_residual, int
         const LaunchPlan graph_plan =
             build_launch_plan(st, m, k, n, k2, add_residual, mode, allow_coop_graph, false);
         ctx.store_plan(st, graph_key, graph_plan);
+        if (graph_plan.route == RouteKind::ReconstructCublas) {
+            std::lock_guard<std::mutex> blas_lock(st.cublas_mtx);
+            (void)ctx.ensure_cublas(st, device, /*capturing=*/false);
+        }
+    }
+    if (eager_plan.route == RouteKind::ReconstructCublas) {
+        std::lock_guard<std::mutex> blas_lock(st.cublas_mtx);
+        (void)ctx.ensure_cublas(st, device, /*capturing=*/false);
     }
 
     if (log_route || route_log_env_enabled()) {
@@ -644,11 +670,9 @@ RouteKind exl3_matmul_bf16(const LaunchParams& params) {
         if (ov >= 0) {
             mode = static_cast<Int8Mode>(ov);
         } else {
-            int env_mode = -1;
-            if (read_env_int("NINFER_EXL3_INT8_MODE", env_mode) ||
-                read_env_int("EXL3_INT8_GEMV", env_mode)) {
-                mode = env_mode <= 0 ? Int8Mode::Disabled
-                                     : (env_mode == 1 ? Int8Mode::Residual : Int8Mode::Plain);
+            const int env_mode = env_int8_mode_cached();
+            if (env_mode >= 0) {
+                mode = static_cast<Int8Mode>(env_mode);
             } else {
                 mode = (st.cc == kCcHopper || st.cc == kCcBlackwell) ? Int8Mode::Residual
                                                                      : Int8Mode::Disabled;
@@ -844,7 +868,9 @@ RouteKind exl3_matmul_bf16(const LaunchParams& params) {
             const float alpha   = 1.0f;
             const float beta    = params.add_residual ? 1.0f : 0.0f;
 
-            const cublasStatus_t stream_st = cublasSetStream(st.cublas_handle, params.stream);
+            std::lock_guard<std::mutex> blas_lock(st.cublas_mtx);
+            cublasHandle_t blas_handle     = ctx.ensure_cublas(st, dev, capturing);
+            const cublasStatus_t stream_st = cublasSetStream(blas_handle, params.stream);
             if (stream_st != CUBLAS_STATUS_SUCCESS) {
                 throw std::runtime_error("EXL3 cublasSetStream failed: " +
                                          std::to_string(static_cast<int>(stream_st)));
@@ -860,7 +886,7 @@ RouteKind exl3_matmul_bf16(const LaunchParams& params) {
                 //   x       row-major [M, K]      == col-major [K, M],      ldb = K
                 //   out+off row-major [M, N]      == col-major [n_cols, M], ldc = N
                 const cublasStatus_t gemm_st = cublasGemmEx(
-                    st.cublas_handle, CUBLAS_OP_N, CUBLAS_OP_N, n_cols, params.m, params.k, &alpha,
+                    blas_handle, CUBLAS_OP_N, CUBLAS_OP_N, n_cols, params.m, params.k, &alpha,
                     w_chunk, CUDA_R_16BF, n_cols, params.x, CUDA_R_16BF, params.k, &beta,
                     params.out + n_off, CUDA_R_16BF, params.n, CUBLAS_COMPUTE_32F,
                     CUBLAS_GEMM_DEFAULT_TENSOR_OP);

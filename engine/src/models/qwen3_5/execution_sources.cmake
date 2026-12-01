@@ -1,4 +1,5 @@
 target_sources(ninfer_model_runtime PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/execution/exl3_warmup.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution/parameters.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution/attention.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution/ffn.cpp"

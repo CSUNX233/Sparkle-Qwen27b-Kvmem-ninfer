@@ -18,8 +18,11 @@ bool unpacked(const MtpProjectionParameters& parameters) {
     return parameters.rows && parameters.packed.weight.qdata == nullptr;
 }
 
-bool gguf_rows(const MtpProjectionParameters& parameters) {
-    return parameters.rows && is_gguf((*parameters.rows)[1].weight.qtype);
+bool separate_kv_rows(const MtpProjectionParameters& parameters) {
+    if (!parameters.rows) { return false; }
+    const auto k = (*parameters.rows)[1].weight.qtype;
+    const auto v = (*parameters.rows)[3].weight.qtype;
+    return is_gguf(k) || is_gguf(v) || is_exl3(k) || is_exl3(v);
 }
 
 std::size_t row_bytes(const MtpProjectionParameters& parameters, std::size_t index,
@@ -53,7 +56,7 @@ std::size_t mtp_projection_workspace_bytes(const MtpProjectionParameters& parame
 std::size_t mtp_kv_workspace_bytes(const MtpProjectionParameters& parameters,
                                    const AttentionConfig& config, std::int32_t first,
                                    std::int32_t last) {
-    if (gguf_rows(parameters)) {
+    if (separate_kv_rows(parameters)) {
         return std::max(row_bytes(parameters, 1, first, last), row_bytes(parameters, 3, first, last));
     }
     if (parameters.rows) {
@@ -121,7 +124,7 @@ void mtp_projection(const Tensor& hidden, const MtpProjectionParameters& paramet
 void mtp_kv_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
                        const AttentionConfig& config, Tensor& key, Tensor& value,
                        WorkspaceArena& workspace, cudaStream_t stream) {
-    if (gguf_rows(parameters)) {
+    if (separate_kv_rows(parameters)) {
         const auto& k = (*parameters.rows)[1];
         const auto& v = (*parameters.rows)[3];
         {

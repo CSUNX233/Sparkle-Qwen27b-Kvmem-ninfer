@@ -55,8 +55,21 @@ struct GgufProjectionWeights {
     Tensor hadamard_signs{};
 };
 
-using ProjectionWeights =
-    std::variant<SingleProjectionWeight, PairedProjectionWeights, GgufProjectionWeights>;
+// Non-fused EXL3_MUL1 input projection parts routed independently through ops::linear.
+struct Exl3ProjectionPart {
+    Weight weight;
+    std::int32_t output = 0;
+    std::int32_t row    = 0;
+};
+
+struct Exl3ProjectionWeights {
+    std::vector<Exl3ProjectionPart> parts;
+    LinearPolicy policy = LinearPolicy::A16Only;
+    Tensor hadamard_signs{};
+};
+
+using ProjectionWeights = std::variant<SingleProjectionWeight, PairedProjectionWeights,
+                                       GgufProjectionWeights, Exl3ProjectionWeights>;
 
 // Whether the rows of `inputs`, in order, are one contiguous region of one parent.
 [[nodiscard]] bool joins(std::span<const WeightInput> inputs);

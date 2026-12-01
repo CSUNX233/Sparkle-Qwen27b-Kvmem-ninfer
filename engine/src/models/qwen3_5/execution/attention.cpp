@@ -3,6 +3,7 @@
 #include "models/qwen3_5/execution/rotation.h"
 
 #include "ninfer/ops/attn_input_proj.h"
+#include "ninfer/ops/linear.h"
 #include "ninfer/ops/rmsnorm.h"
 #include "ninfer/ops/rmsnorm_rope.h"
 #include "ninfer/ops/rope.h"
@@ -61,6 +62,15 @@ std::size_t attention_projection_workspace_bytes(const AttentionParameters& para
             signs, gguf->parts.front().weight.k, last,
             ops::attn_input_proj_workspace_capacity_bytes(*gguf, first, last));
     }
+    if (const auto* exl3 = std::get_if<ops::Exl3ProjectionWeights>(&parameters.projection)) {
+        std::size_t peak = 0;
+        for (const auto& part : exl3->parts) {
+            peak = std::max(peak, ops::linear_workspace_capacity_bytes(
+                                      part.weight.qtype, part.weight.n, part.weight.k, exl3->policy,
+                                      first, last));
+        }
+        return rotated_workspace_bytes(signs, exl3->parts.front().weight.k, last, peak);
+    }
     if (const auto* single = std::get_if<LinearParameters>(&parameters.projection)) {
         const auto& weight = single->weight;
         return rotated_workspace_bytes(
@@ -83,6 +93,18 @@ void attention_projection(const Tensor& hidden, const AttentionParameters& param
         rotated_input(hidden, projection_signs(parameters.projection), workspace, stream, basis);
     if (const auto* gguf = std::get_if<ops::GgufProjectionWeights>(&parameters.projection)) {
         ops::attn_input_proj(x, *gguf, query, gate, key, value, workspace, stream);
+    } else if (const auto* exl3 =
+                   std::get_if<ops::Exl3ProjectionWeights>(&parameters.projection)) {
+        Tensor* outputs[] = {&query, &gate, &key, &value};
+        for (const auto& part : exl3->parts) {
+            if (part.output < 0 || part.output >= 4 || part.row != 0 ||
+                outputs[part.output]->ne[0] != part.weight.n) {
+                throw std::invalid_argument(
+                    "attention_projection: EXL3 part outside query/gate/key/value");
+            }
+            auto part_scope = workspace.scope();
+            ops::linear(x, part.weight, *outputs[part.output], exl3->policy, workspace, stream);
+        }
     } else if (const auto* pair =
                    std::get_if<ops::PairedProjectionWeights>(&parameters.projection)) {
         ops::attn_input_proj(x, pair->first, pair->second, query, gate, key, value, pair->policy,

@@ -216,3 +216,9 @@ ninfer_add_test(ninfer_qwen3_5_structured_round_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_structured_round.cpp"
   LIBRARIES ninfer_model_runtime ninfer_core)
 set_tests_properties(ninfer_qwen3_5_structured_round_test PROPERTIES SKIP_RETURN_CODE 77)
+
+ninfer_add_test(ninfer_qwen3_5_exl3_execution_test
+  STANDALONE
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_exl3_execution.cpp"
+  LIBRARIES ninfer_model_runtime ninfer_ops)
+set_tests_properties(ninfer_qwen3_5_exl3_execution_test PROPERTIES SKIP_RETURN_CODE 77)

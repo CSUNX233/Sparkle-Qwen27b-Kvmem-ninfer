@@ -52,6 +52,7 @@ struct DeviceState {
     bool coop_launch_supported      = false;
     bool coop_graph_capture_ok      = false;
     int* locks_and_sq_counters      = nullptr; // [0..kMaxTilesC-1]: gemm locks; [kMaxTilesC..]: sq_counters
+    mutable std::mutex cublas_mtx;
     cublasHandle_t cublas_handle    = nullptr;
 
     mutable std::shared_mutex cache_mtx;
@@ -71,6 +72,9 @@ public:
     int resolve_device(int device) const;
     DeviceState& ensure_initialized(int device);
     DeviceState& get_initialized_readonly(int device);
+    // Returns per-device cuBLAS handle, creating it lazily outside CUDA Graph capture.
+    // Caller must hold `st.cublas_mtx`.
+    cublasHandle_t ensure_cublas(DeviceState& st, int device, bool capturing);
     void shutdown(int device);
 
     // Occupancy lookup:

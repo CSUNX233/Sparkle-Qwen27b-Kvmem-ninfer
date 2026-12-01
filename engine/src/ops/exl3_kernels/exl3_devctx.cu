@@ -191,12 +191,8 @@ DeviceState& Exl3Context::ensure_initialized(int device) {
         EXL3_CUDA_CHECK(cudaMalloc(&st.locks_and_sq_counters, lock_bytes));
         EXL3_CUDA_CHECK(cudaMemset(st.locks_and_sq_counters, 0, lock_bytes));
 
-        const cublasStatus_t blas_status = cublasCreate(&st.cublas_handle);
-        if (blas_status != CUBLAS_STATUS_SUCCESS) {
-            throw std::runtime_error("EXL3 cublasCreate failed with status " +
-                                     std::to_string(static_cast<int>(blas_status)));
-        }
-
+        // cuBLAS handle is created lazily on first Tier 4 (reconstruct + cuBLAS) warmup or use
+        // so decode-only or tight-VRAM workloads avoid persistent extra handle memory.
         configure_all_kernel_attributes(st);
         st.initialized = true;
     } catch (...) {
@@ -225,6 +221,31 @@ DeviceState& Exl3Context::get_initialized_readonly(int device) {
             "and exl3_warmup_shape() prior to cudaStreamBeginCapture");
     }
     return st;
+}
+
+cublasHandle_t Exl3Context::ensure_cublas(DeviceState& st, int device, bool capturing) {
+    if (st.cublas_handle != nullptr) { return st.cublas_handle; }
+    if (capturing) {
+        throw std::runtime_error(
+            "EXL3 cuBLAS handle was not initialized before CUDA Graph capture; call "
+            "exl3_warmup_shape() prior to cudaStreamBeginCapture");
+    }
+    const int dev = resolve_device(device);
+    int prev_dev  = 0;
+    EXL3_CUDA_CHECK(cudaGetDevice(&prev_dev));
+    if (prev_dev != dev) { EXL3_CUDA_CHECK(cudaSetDevice(dev)); }
+    try {
+        const cublasStatus_t blas_status = cublasCreate(&st.cublas_handle);
+        if (blas_status != CUBLAS_STATUS_SUCCESS) {
+            throw std::runtime_error("EXL3 cublasCreate failed with status " +
+                                     std::to_string(static_cast<int>(blas_status)));
+        }
+    } catch (...) {
+        if (prev_dev != dev) { cudaSetDevice(prev_dev); }
+        throw;
+    }
+    if (prev_dev != dev) { EXL3_CUDA_CHECK(cudaSetDevice(prev_dev)); }
+    return st.cublas_handle;
 }
 
 void Exl3Context::shutdown(int device) {

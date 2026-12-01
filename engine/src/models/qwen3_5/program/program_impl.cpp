@@ -3,6 +3,7 @@
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
+#include "models/qwen3_5/execution/exl3_warmup.h"
 #include "models/qwen3_5/execution/linear.h"
 #include "core/evictable_kv_pool.h"
 #include "core/host_kv_clamp.h"
@@ -566,6 +567,25 @@ ProgramImpl::ProgramImpl(const execution::Parameters& parameters_in, const Seque
             dimension(cfg.attention->head_dim) * dimension(cfg.attention->num_key_value_heads),
             static_cast<std::int32_t>(decoder->text_kv.layers()));
     }
+    std::vector<std::int32_t> exl3_widths{1, static_cast<std::int32_t>(prefill_chunk)};
+    if (draft_window > 0) {
+        exl3_widths.push_back(static_cast<std::int32_t>(draft_window + 1U));
+    }
+    if (widest_verify_window() > 0) {
+        exl3_widths.push_back(static_cast<std::int32_t>(widest_verify_window() + 1U));
+    }
+    if (max_concurrency > 1U) {
+        exl3_widths.push_back(static_cast<std::int32_t>(max_concurrency));
+        if (draft_window > 0) {
+            exl3_widths.push_back(static_cast<std::int32_t>(max_concurrency * (draft_window + 1U)));
+        }
+        if (widest_verify_window() > 0) {
+            exl3_widths.push_back(
+                static_cast<std::int32_t>(max_concurrency * (widest_verify_window() + 1U)));
+        }
+    }
+    (void)execution::warmup_exl3_weights(parameters, exl3_widths, /*log_summary=*/true);
+
     if (use_cuda_graph) {
         StartupPhaseScope graph_phase(startup_observer, StartupPhase::CudaGraphPrepare);
         const std::size_t free_before = device.free_bytes();
