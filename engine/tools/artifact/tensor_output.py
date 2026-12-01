@@ -14,6 +14,7 @@ from .codecs.nvfp4 import encode_nvfp4
 from .codecs.row_split import encode_row_split, split_row_planes
 from .formats import (
     DirectFormat,
+    Exl3Format,
     Fp8RowFormat,
     GgufFormat,
     Nvfp4Format,
@@ -22,6 +23,7 @@ from .formats import (
 )
 from .layouts import (
     block_scale_geometry,
+    exl3_trellis_geometry,
     gguf_blocks_geometry,
     row_scale_geometry,
     row_split_geometry,
@@ -69,12 +71,46 @@ class TensorOutput:
         elif isinstance(self.format, Nvfp4Format):
             g = block_scale_geometry(self.format, obj.shape)
             gaps = ((g.code_plane_bytes, g.scale_plane_offset),)
+        elif isinstance(self.format, Exl3Format):
+            g = exl3_trellis_geometry(self.format, obj.shape)
+            gaps = (
+                (g.codes_bytes, g.suh_offset),
+                (g.suh_offset + g.suh_bytes, g.svh_offset),
+            )
         else:
             gaps = ()
         for begin, end in gaps:
             if begin < end:
                 self.writer.write_zeros(obj.id, begin, end - begin)
         self._padding_initialized = True
+
+    def write_exl3_planes(
+        self,
+        codes: bytes | memoryview,
+        suh: bytes | memoryview,
+        svh: bytes | memoryview,
+    ) -> None:
+        """Write one whole EXL3 mul1 trellis tensor (codes, suh, svh) with plane alignment."""
+        obj = self.object
+        if not isinstance(self.format, Exl3Format):
+            raise TypeError(f"{obj.id}: EXL3 planes require an EXL3 mul1 format")
+        g = exl3_trellis_geometry(self.format, obj.shape)
+        if len(codes) != g.codes_bytes:
+            raise ValueError(
+                f"{obj.id}: EXL3 trellis plane has {len(codes)} bytes, expected {g.codes_bytes}"
+            )
+        if len(suh) != g.suh_bytes:
+            raise ValueError(
+                f"{obj.id}: EXL3 suh plane has {len(suh)} bytes, expected {g.suh_bytes}"
+            )
+        if len(svh) != g.svh_bytes:
+            raise ValueError(
+                f"{obj.id}: EXL3 svh plane has {len(svh)} bytes, expected {g.svh_bytes}"
+            )
+        self._padding()
+        self.write_bytes(0, codes)
+        self.write_bytes(g.suh_offset, suh)
+        self.write_bytes(g.svh_offset, svh)
 
     def write_codes(
         self,

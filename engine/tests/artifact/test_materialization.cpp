@@ -1,5 +1,6 @@
 #include "artifact/binder.h"
 #include "artifact/fixture.h"
+#include "artifact/formats.h"
 #include "artifact/views.h"
 #include "core/device.h"
 #include "core/evictable_weight_pool.h"
@@ -219,11 +220,29 @@ void file_roundtrip(DeviceContext& device, const std::filesystem::path& path, bo
         auto plan = std::move(binder).finish();
         for (const auto& placement : plan.device_objects) {
             auto bytes = reader.read_object(placement.object);
-            if (writer_fixture && reader.directory().tensor(placement.object).id == "matrix") {
-                require(bytes.size() == 130 * 130 * 2, "Python writer changed tensor dimensions");
-                for (std::size_t i = 0; i < bytes.size(); ++i) {
-                    require(bytes[i] == std::byte((i * 37 + 11) % 251),
-                            "C++ reading differs from known Python writer input bytes");
+            if (writer_fixture) {
+                const auto& tensor = reader.directory().tensor(placement.object);
+                if (tensor.id == "matrix") {
+                    require(bytes.size() == 130 * 130 * 2,
+                            "Python writer changed tensor dimensions");
+                    for (std::size_t i = 0; i < bytes.size(); ++i) {
+                        require(bytes[i] == std::byte((i * 37 + 11) % 251),
+                                "C++ reading differs from known Python writer input bytes");
+                    }
+                } else if (const auto k2 = exl3_k2_from_format(tensor.format); k2 != 0) {
+                    const auto& geom = reader.geometry(placement.object);
+                    require(geom.format == QType::EXL3_MUL1 &&
+                                geom.layout == QuantLayout::Exl3Trellis && geom.group_size == k2,
+                            (tensor.id + ": EXL3 geometry drifted during writer interop").c_str());
+                    for (std::uint64_t i = geom.code_bytes; i < geom.high_offset; ++i) {
+                        require(bytes[i] == std::byte{0},
+                                (tensor.id + ": nonzero padding between codes and suh").c_str());
+                    }
+                    for (std::uint64_t i = geom.high_offset + geom.high_bytes;
+                         i < geom.scale_offset; ++i) {
+                        require(bytes[i] == std::byte{0},
+                                (tensor.id + ": nonzero padding between suh and svh").c_str());
+                    }
                 }
             }
             expected.emplace(placement.object.index, std::move(bytes));
@@ -245,6 +264,18 @@ void file_roundtrip(DeviceContext& device, const std::filesystem::path& path, bo
         }
         require(elements == weight_element_count(view.shape),
                 "resolved view lost logical coverage");
+        if (view.parts.size() == 1 &&
+            view.parts.front().parent->geometry.layout == QuantLayout::Exl3Trellis) {
+            const auto& geom = view.parts.front().parent->geometry;
+            const auto w     = native_weight(view);
+            require(w.qtype == QType::EXL3_MUL1 && w.layout == QuantLayout::Exl3Trellis &&
+                        w.group == static_cast<std::int32_t>(geom.group_size) &&
+                        w.scale_dtype == DType::FP16 &&
+                        w.qdata == view.parts.front().parent->data &&
+                        w.qhigh == view.parts.front().parent->data + geom.high_offset &&
+                        w.scales == view.parts.front().parent->data + geom.scale_offset,
+                    (parameter.name + ": materialized EXL3 native_weight ABI mismatch").c_str());
+        }
     }
     std::cout << path.filename().string() << ": all bound parent bytes and logical views passed\n";
 }

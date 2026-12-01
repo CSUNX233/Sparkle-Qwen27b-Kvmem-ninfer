@@ -11,10 +11,14 @@ import torch
 
 @dataclass(frozen=True, slots=True)
 class EncodedRows:
+    """One encoded source region. Grouped codecs use `codes` and `scales` per row; EXL3 uses
+    `extra` for its whole-matrix svh plane and cannot be row-concatenated via `select_rows`."""
+
     format: str
     codes: torch.Tensor
     scales: torch.Tensor
     weight_divisor: bytes | None = None
+    extra: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +113,10 @@ def select_rows(
             for part in pieces
         ):
             raise ValueError(f"{source.label}: incompatible encoded row groups")
+        if any(p.extra is not None for p in pieces):
+            raise ValueError(
+                f"{source.label}: multi-plane EXL3 sources cannot be row-sliced via select_rows"
+            )
         return EncodedRows(
             first.format,
             torch.cat([p.codes for p in pieces]),

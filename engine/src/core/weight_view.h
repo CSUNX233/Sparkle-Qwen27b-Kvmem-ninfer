@@ -53,7 +53,8 @@ struct WeightGeometry {
 
 [[nodiscard]] WeightGeometry weight_geometry(QType format, QuantLayout layout,
                                              std::span<const std::uint64_t> shape,
-                                             std::uint64_t divisors = 1);
+                                             std::uint64_t divisors = 1,
+                                             std::uint64_t exl3_k2  = 0);
 [[nodiscard]] std::uint64_t weight_element_count(std::span<const std::uint64_t> shape);
 
 // RowSplitPanel is a permutation of RowSplit's bytes, so every byte-counting question about the

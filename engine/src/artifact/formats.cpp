@@ -33,6 +33,17 @@ constexpr std::array kFormats = {
     std::pair{QType::GGUF_IQ1_M, std::string_view{"gguf_iq1_m"}},
     std::pair{QType::GGUF_IQ4_NL, std::string_view{"gguf_iq4_nl"}},
     std::pair{QType::GGUF_IQ4_XS, std::string_view{"gguf_iq4_xs"}},
+    std::pair{QType::EXL3_MUL1, std::string_view{"exl3_mul1"}},
+};
+constexpr std::array kExl3Formats = {
+    std::pair{std::uint64_t{3}, std::string_view{"exl3_mul1_k2_3"}},
+    std::pair{std::uint64_t{4}, std::string_view{"exl3_mul1_k2_4"}},
+    std::pair{std::uint64_t{5}, std::string_view{"exl3_mul1_k2_5"}},
+    std::pair{std::uint64_t{6}, std::string_view{"exl3_mul1_k2_6"}},
+    std::pair{std::uint64_t{7}, std::string_view{"exl3_mul1_k2_7"}},
+    std::pair{std::uint64_t{8}, std::string_view{"exl3_mul1_k2_8"}},
+    std::pair{std::uint64_t{10}, std::string_view{"exl3_mul1_k2_10"}},
+    std::pair{std::uint64_t{12}, std::string_view{"exl3_mul1_k2_12"}},
 };
 constexpr std::array kLayouts = {
     std::pair{QuantLayout::Contiguous, std::string_view{"contiguous_le_v1"}},
@@ -40,6 +51,7 @@ constexpr std::array kLayouts = {
     std::pair{QuantLayout::RowScale, std::string_view{"row_scale_v1"}},
     std::pair{QuantLayout::BlockScaleK16M128x4, std::string_view{"block_scale_k16_m128x4_v1"}},
     std::pair{QuantLayout::GgufBlocks, std::string_view{"gguf_blocks_v1"}},
+    std::pair{QuantLayout::Exl3Trellis, std::string_view{"exl3_trellis_v1"}},
 };
 
 // Layouts a device may hold but an artifact may never declare. They are produced by a load-time
@@ -52,10 +64,25 @@ constexpr std::array kDeviceLayouts = {
 } // namespace
 
 QType parse_format(std::string_view name) {
+    if (exl3_k2_from_format(name) != 0) { return QType::EXL3_MUL1; }
     for (const auto& [format, spelling] : kFormats) {
-        if (spelling == name) { return format; }
+        if (format != QType::EXL3_MUL1 && spelling == name) { return format; }
     }
     throw ArtifactError("unknown tensor format: " + std::string(name));
+}
+
+std::uint64_t exl3_k2_from_format(std::string_view name) noexcept {
+    for (const auto& [k2, spelling] : kExl3Formats) {
+        if (spelling == name) { return k2; }
+    }
+    return 0;
+}
+
+std::string_view exl3_format_name(std::uint64_t k2) noexcept {
+    for (const auto& [rate, spelling] : kExl3Formats) {
+        if (rate == k2) { return spelling; }
+    }
+    return {};
 }
 
 QuantLayout parse_layout(std::string_view name) {

@@ -57,8 +57,34 @@ class GgufFormat:
     block_bytes: int
 
 
+@dataclass(frozen=True, slots=True)
+class Exl3Format:
+    """EXL3 (QTIP trellis, mul1 codebook) weights kept byte for byte.
+
+    `k2` is the half-bit rate `tile_u16 // 8 = 2 * K_int + half_k`: integer K=2..6
+    (`k2 = 4, 6, 8, 10, 12`) plus half-integer 1.5 / 2.5 / 3.5 bpw (`k2 = 3, 5, 7`).
+    Each 16x16 trellis tile stores `8 * k2` uint16 words, accompanied by fp16 `suh`
+    (length K) and fp16 `svh` (length N) vectors.
+    """
+
+    name: str
+    k2: int
+
+    @property
+    def bpw(self) -> float:
+        return self.k2 / 2.0
+
+    @property
+    def tile_u16(self) -> int:
+        return 8 * self.k2
+
+    @property
+    def half_k(self) -> bool:
+        return (self.k2 & 1) != 0
+
+
 NumericFormat: TypeAlias = (
-    DirectFormat | QuantFormat | Nvfp4Format | Fp8RowFormat | GgufFormat
+    DirectFormat | QuantFormat | Nvfp4Format | Fp8RowFormat | GgufFormat | Exl3Format
 )
 
 
@@ -75,6 +101,17 @@ Q8_G32_FP16 = QuantFormat("q8_g32_fp16", 8, 32, -127, 127)
 T2_G128_FP16 = QuantFormat("t2_g128_fp16", 2, 128, -1, 1)
 NVFP4 = Nvfp4Format("nvfp4", 16)
 FP8_E4M3FN_ROW_BF16 = Fp8RowFormat("fp8_e4m3fn_row_bf16")
+
+# EXL3 mul1-codebook rates: integer K=2..6 (k2=4,6,8,10,12) and half-integer
+# 1.5/2.5/3.5 bpw (k2=3,5,7).
+EXL3_MUL1_K2_3 = Exl3Format("exl3_mul1_k2_3", 3)
+EXL3_MUL1_K2_4 = Exl3Format("exl3_mul1_k2_4", 4)
+EXL3_MUL1_K2_5 = Exl3Format("exl3_mul1_k2_5", 5)
+EXL3_MUL1_K2_6 = Exl3Format("exl3_mul1_k2_6", 6)
+EXL3_MUL1_K2_7 = Exl3Format("exl3_mul1_k2_7", 7)
+EXL3_MUL1_K2_8 = Exl3Format("exl3_mul1_k2_8", 8)
+EXL3_MUL1_K2_10 = Exl3Format("exl3_mul1_k2_10", 10)
+EXL3_MUL1_K2_12 = Exl3Format("exl3_mul1_k2_12", 12)
 
 # ggml block types (ggml-common.h), kept byte for byte.
 GGUF_Q2_K = GgufFormat("gguf_q2_k", 10, 256, 84)
@@ -103,6 +140,24 @@ QUANT_FORMATS = MappingProxyType(
 )
 NVFP4_FORMATS = MappingProxyType({NVFP4.name: NVFP4})
 FP8_ROW_FORMATS = MappingProxyType({FP8_E4M3FN_ROW_BF16.name: FP8_E4M3FN_ROW_BF16})
+EXL3_FORMATS = MappingProxyType(
+    {
+        item.name: item
+        for item in (
+            EXL3_MUL1_K2_3,
+            EXL3_MUL1_K2_4,
+            EXL3_MUL1_K2_5,
+            EXL3_MUL1_K2_6,
+            EXL3_MUL1_K2_7,
+            EXL3_MUL1_K2_8,
+            EXL3_MUL1_K2_10,
+            EXL3_MUL1_K2_12,
+        )
+    }
+)
+EXL3_FORMATS_BY_K2 = MappingProxyType(
+    {item.k2: item for item in EXL3_FORMATS.values()}
+)
 GGUF_FORMATS = MappingProxyType(
     {
         item.name: item
@@ -134,6 +189,7 @@ NUMERIC_FORMATS = MappingProxyType(
         **QUANT_FORMATS,
         **NVFP4_FORMATS,
         **FP8_ROW_FORMATS,
+        **EXL3_FORMATS,
         **GGUF_FORMATS,
     }
 )
@@ -207,6 +263,15 @@ def get_format(name: str) -> NumericFormat:
         raise ValueError(f"unknown numeric format: {name!r}") from None
 
 
+def exl3_k2(name: str) -> int:
+    """Return the EXL3 mul1 half-bit rate `k2` of *name*, or raise if it is not EXL3."""
+
+    spec = get_format(name)
+    if not isinstance(spec, Exl3Format):
+        raise ValueError(f"{name!r} is not an EXL3 mul1 format")
+    return spec.k2
+
+
 __all__ = [
     "BF16",
     "FP32",
@@ -217,10 +282,20 @@ __all__ = [
     "Q8_G32_FP16",
     "NVFP4",
     "FP8_E4M3FN_ROW_BF16",
+    "EXL3_MUL1_K2_3",
+    "EXL3_MUL1_K2_4",
+    "EXL3_MUL1_K2_5",
+    "EXL3_MUL1_K2_6",
+    "EXL3_MUL1_K2_7",
+    "EXL3_MUL1_K2_8",
+    "EXL3_MUL1_K2_10",
+    "EXL3_MUL1_K2_12",
     "DIRECT_FORMATS",
     "QUANT_FORMATS",
     "NVFP4_FORMATS",
     "FP8_ROW_FORMATS",
+    "EXL3_FORMATS",
+    "EXL3_FORMATS_BY_K2",
     "GGUF_FORMATS",
     "GGUF_FORMATS_BY_TYPE",
     "NUMERIC_FORMATS",
@@ -228,9 +303,11 @@ __all__ = [
     "QuantFormat",
     "Nvfp4Format",
     "Fp8RowFormat",
+    "Exl3Format",
     "GgufFormat",
     "NumericFormat",
     "get_format",
+    "exl3_k2",
     "decode_e2m1_word",
     "decode_e4m3fn_word",
     "valid_fp8_row_scale_word",
