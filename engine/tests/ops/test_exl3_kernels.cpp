@@ -409,7 +409,7 @@ void test_cpu_oracle_all_bitrates_and_routes() {
             {"fp16_non_coop_split", Int8Mode::Disabled, true, 1.2e-2},
         }};
 
-        for (int T : {1, 2, 4, 16, 128}) {
+        for (int T : {1, 2, 4, 16, 128, 256}) {
             const auto x_bf16    = make_bf16_vec(static_cast<std::size_t>(T) * K, 2000u + T + k2);
             const auto res_bf16  = make_bf16_vec(static_cast<std::size_t>(T) * N, 3000u + T + k2);
             std::vector<double> ref_beta0(static_cast<std::size_t>(T) * N, 0.0);
@@ -436,8 +436,12 @@ void test_cpu_oracle_all_bitrates_and_routes() {
             GpuBuf d_ws(ws_cap);
 
             for (const auto& mc : mode_cases) {
-                // Only run Mode 1/2 at T <= 2 (where int8 is active); avoid redundant T=16/128 repeats.
-                if (mc.mode != Int8Mode::Disabled && T > 2) continue;
+                // Only run T=256 on one config to verify Tier 4 reconstruct+cuBLAS without slowing Test 1.
+                if (T == 256 && mc.mode != Int8Mode::Disabled) continue;
+                if (T == 256 && mc.force_non_coop) continue;
+                // Mode 1 runs at M <= 2 (residual M=1), Mode 2 plain sq runs at M <= 2.
+                if (mc.mode == Int8Mode::Residual && T > 2) continue;
+                if (mc.mode == Int8Mode::Plain && T > 2) continue;
 
                 set_int8_mode_override(mc.mode);
                 set_force_non_cooperative(mc.force_non_coop);
@@ -487,6 +491,84 @@ void test_cpu_oracle_all_bitrates_and_routes() {
         }
         std::cout << "  PASS k2=" << std::setw(2) << k2 << " (all T=1,2,4,16,128; beta=0/1; "
                   << "FP16 coop/split + int8 Mode 1/2 + reconstruct)\n";
+    }
+
+    // 1c. Large-K (K = 17408, N = 512, T = 128) FP64 oracle parity check for H_ACC = 1 accumulation.
+    {
+        const int big_k = 17408, big_n = 512, big_t = 128, k2 = 6;
+        const auto layer = make_synthetic_layer(big_k, big_n, k2, 42424u);
+        const auto w_ref = dequantize_exl3_cpu_fp64(layer.trellis, layer.suh, layer.svh, big_k, big_n, k2);
+        const auto x_bf16   = make_bf16_vec(static_cast<std::size_t>(big_t) * big_k, 51515u);
+        const auto res_bf16 = make_bf16_vec(static_cast<std::size_t>(big_t) * big_n, 61616u);
+
+        GpuBuf d_t(layer.trellis.size() * 2), d_su(layer.suh.size() * 2), d_sv(layer.svh.size() * 2);
+        GpuBuf d_x(x_bf16.size() * 2), d_out(res_bf16.size() * 2);
+        d_t.upload(layer.trellis.data(), d_t.bytes);
+        d_su.upload(layer.suh.data(), d_su.bytes);
+        d_sv.upload(layer.svh.data(), d_sv.bytes);
+        d_x.upload(x_bf16.data(), d_x.bytes);
+
+        const std::size_t ws_cap = workspace_bytes(big_t, big_k, big_n, k2);
+        GpuBuf d_ws(ws_cap);
+
+        set_int8_mode_override(Int8Mode::Disabled);
+        set_force_non_cooperative(false);
+        const std::array<int, 3> check_rows = {{0, 64, 127}};
+        for (bool add_res : {false, true}) {
+            if (add_res) d_out.upload(res_bf16.data(), d_out.bytes);
+            else check_cuda(cudaMemset(d_out.ptr, 0, d_out.bytes), "clear big_k out");
+
+            const LaunchPlan plan = exl3_warmup_shape(big_t, big_k, big_n, k2, add_res, -1, false);
+            if (plan.route != RouteKind::GemmCoop) {
+                throw std::runtime_error("Expected GemmCoop for large-K T=128 test, got " +
+                                         std::string(route_kind_name(plan.route)));
+            }
+            LaunchParams lp;
+            lp.x               = static_cast<const __nv_bfloat16*>(d_x.ptr);
+            lp.trellis         = static_cast<const std::uint16_t*>(d_t.ptr);
+            lp.suh             = static_cast<const __half*>(d_su.ptr);
+            lp.svh             = static_cast<const __half*>(d_sv.ptr);
+            lp.out             = static_cast<__nv_bfloat16*>(d_out.ptr);
+            lp.m               = big_t;
+            lp.k               = big_k;
+            lp.n               = big_n;
+            lp.k2              = k2;
+            lp.add_residual    = add_res;
+            lp.workspace       = d_ws.ptr;
+            lp.workspace_bytes = ws_cap;
+            lp.stream          = nullptr;
+            (void)exl3_matmul_bf16(lp);
+            check_cuda(cudaDeviceSynchronize(), "sync big_k");
+
+            std::vector<std::uint16_t> got(static_cast<std::size_t>(big_t) * big_n);
+            d_out.download(got.data(), d_out.bytes);
+
+            std::vector<std::uint16_t> sub_got;
+            std::vector<double> sub_ref;
+            sub_got.reserve(check_rows.size() * big_n);
+            sub_ref.reserve(check_rows.size() * big_n);
+            for (int r : check_rows) {
+                for (int n_i = 0; n_i < big_n; ++n_i) {
+                    double acc = 0.0;
+                    for (int k_i = 0; k_i < big_k; ++k_i) {
+                        acc += static_cast<double>(bf16_bits_to_f32(x_bf16[r * big_k + k_i])) *
+                               w_ref[static_cast<std::size_t>(k_i) * big_n + n_i];
+                    }
+                    if (add_res) acc += static_cast<double>(bf16_bits_to_f32(res_bf16[r * big_n + n_i]));
+                    sub_got.push_back(got[static_cast<std::size_t>(r) * big_n + n_i]);
+                    sub_ref.push_back(acc);
+                }
+            }
+            const auto err = compare_bf16_to_ref(sub_got, sub_ref);
+            if (err.rel_l2 > 1.5e-2 || err.cos_sim < 0.999) {
+                std::ostringstream oss;
+                oss << "Large-K H_ACC parity failed add_res=" << add_res
+                    << " rel_l2=" << err.rel_l2 << " cos=" << err.cos_sim;
+                throw std::runtime_error(oss.str());
+            }
+        }
+        std::cout << "  PASS large-K H_ACC oracle (K=" << big_k << " N=" << big_n << " T=" << big_t
+                  << " k2=" << k2 << " beta=0/1)\n";
     }
 
     set_int8_mode_override(Int8Mode::Auto);
@@ -562,9 +644,10 @@ void test_cuda_graph_100x() {
         Int8Mode mode;
         bool force_non_coop;
     };
-    const std::array<GraphCase, 5> cases = {{
+    const std::array<GraphCase, 6> cases = {{
         {"int8_sq_mode1_k2_8_m1", 1, 512, 512, 8, false, Int8Mode::Residual, false},
         {"int8_sq_mode1_k2_7_m1_add", 1, 512, 512, 7, true, Int8Mode::Residual, false},
+        {"int8_sq_mode2_k2_6_m2_add", 2, 512, 512, 6, true, Int8Mode::Plain, false},
         {"fp16_gemv_k2_6_m1", 1, 512, 512, 6, false, Int8Mode::Disabled, false},
         {"fp16_gemv_split_k2_7_m4_add", 4, 512, 512, 7, true, Int8Mode::Disabled, true},
         {"fp16_gemm_k2_10_m4_add", 4, 512, 512, 10, true, Int8Mode::Disabled, false},

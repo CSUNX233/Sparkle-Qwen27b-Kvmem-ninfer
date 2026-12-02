@@ -18,7 +18,7 @@ namespace ninfer::ops::detail {
 namespace {
 
 constexpr int kCanonicalExl3K2          = 8;
-constexpr int kDefaultReconstructThresh = 65;
+constexpr int kDefaultReconstructThresh = 256;
 
 bool aligned_to(const void* pointer, std::uintptr_t alignment) noexcept {
     return pointer != nullptr &&

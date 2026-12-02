@@ -207,10 +207,12 @@ std::vector<std::uint32_t> default_stage_layers(const artifact::Reader& reader,
         layers.push_back(cost);
     }
 
-    // The head stage keeps the embedding, the head and the final norm; MTP's layer sits with them.
-    std::uint64_t head_bytes = parameter_bytes(reader, bindings, weights.token_embedding) +
-                               parameter_bytes(reader, bindings, weights.output_head) +
-                               parameter_bytes(reader, bindings, weights.final_norm);
+    // The head stage keeps the embedding (unless mapped in host RAM), the head and the final norm;
+    // MTP's layer sits with them.
+    std::uint64_t head_bytes =
+        (options.embedding_host ? 0 : parameter_bytes(reader, bindings, weights.token_embedding)) +
+        parameter_bytes(reader, bindings, weights.output_head) +
+        parameter_bytes(reader, bindings, weights.final_norm);
     if (config.mtp && options.speculative == SpeculativeBackend::Mtp) {
         head_bytes += layer_bytes_total / std::max<std::size_t>(layers.size(), 1);
     }

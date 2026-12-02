@@ -17,9 +17,10 @@
 
 namespace ninfer::ops::exl3 {
 
-// On GA10x (sm_86), FP32-acc HMMA runs at half rate; accumulating MMA in FP16 and folding
-// to FP32 per k-slice improves decode throughput by ~14% (ExLlamaV3 upstream optimization).
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 860)
+// On GA10x (sm_86), Ada (sm_89), and GeForce Blackwell (sm_120), FP32-acc HMMA runs at half
+// rate compared to FP16-acc HMMA; accumulating MMA in FP16 and folding to FP32 per k-slice
+// boosts Tensor Core throughput up to ~2x on Shape 5/6/7 prefill tiles.
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890 || __CUDA_ARCH__ == 1200)
 #define NINFER_EXL3_GEMM_H_ACC 1
 #else
 #define NINFER_EXL3_GEMM_H_ACC 0

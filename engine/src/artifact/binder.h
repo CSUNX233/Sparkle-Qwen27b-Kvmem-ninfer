@@ -12,7 +12,9 @@ namespace ninfer::artifact {
 
 // Pinned: the object lives only in one page-locked Host block laid out by the plan (for weights
 // streamed to the device on demand); it never receives a device placement.
-enum class Residency { Device, Host, Values, Pinned };
+// MappedHost: the object lives in mapped pinned Host memory with a GPU-addressable device pointer
+// (`cudaHostAllocMapped`) for zero-copy streaming lookup tables such as `--embedding-host`.
+enum class Residency { Device, Host, Values, Pinned, MappedHost };
 
 struct ParameterReference {
     std::string name;
@@ -66,6 +68,9 @@ public:
     // Places an object in the pinned Host block, in first-request order so a caller's logical
     // groups stay contiguous. It excludes device and Host placements of the same object.
     void require_pinned(ObjectHandle object);
+    // Places an object in zero-copy mapped pinned Host memory (`cudaHostAllocMapped`). It excludes
+    // device, Host, and ordinary Pinned placements of the same object.
+    void require_mapped_host(ObjectHandle object, std::uint64_t alignment = 256);
     [[nodiscard]] std::span<const std::byte> host_object(ObjectHandle object);
     [[nodiscard]] ObjectHandle resource(std::string_view component, std::string_view role);
     [[nodiscard]] HostValues values(const Binding& binding, std::optional<QType> format = {});
@@ -82,14 +87,16 @@ private:
         std::uint32_t evict_rank = 0;
         std::optional<std::size_t> device_rank;
         std::optional<std::uint64_t> pinned_order;
+        std::optional<std::uint64_t> mapped_host_order;
         std::vector<std::byte> host_data;
     };
 
     const Reader& reader_;
     std::vector<Demand> demands_;
-    std::uint64_t read_bytes_        = 0;
-    std::uint64_t owned_value_bytes_ = 0;
-    std::uint64_t next_pinned_order_ = 0;
+    std::uint64_t read_bytes_              = 0;
+    std::uint64_t owned_value_bytes_       = 0;
+    std::uint64_t next_pinned_order_       = 0;
+    std::uint64_t next_mapped_host_order_  = 0;
 };
 
 } // namespace ninfer::artifact

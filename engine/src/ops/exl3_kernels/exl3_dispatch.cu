@@ -82,11 +82,11 @@ int gemv_fp16_env_mode() {
 
 int reconstruct_threshold_m() {
     static const int cached = []() {
-        int thresh = 65; // T <= 64 -> exl3_gemm (shapes 1..7), T >= 65 (incl. prefill chunk 128) -> chunked cuBLAS
+        int thresh = 256; // T <= 255 -> exl3_gemm (shapes 1..7, incl. prefill chunk 128); >= 256 -> chunked cuBLAS
         if (read_env_int("NINFER_EXL3_RECONSTRUCT_THRESHOLD", thresh) && thresh >= 1) {
             return thresh;
         }
-        return 65;
+        return 256;
     }();
     return cached;
 }
@@ -162,7 +162,8 @@ int exl3_gemv_cfg(int cc, int size_m, int size_k, int size_n, int k_eff, int mod
     if (mode == 4) return 1;
 
     if (k_eff == 2) return size_n <= 8192 ? 0 : 1;
-    if (k_eff == 3 && cc == kCcAda) return size_n <= 8192 ? 0 : 1;
+    if (k_eff == 3 && (cc == kCcAda || cc == kCcBlackwell)) return size_n <= 8192 ? 0 : 1;
+    if (k_eff == 4 && cc == kCcBlackwell && size_n <= 32768) return size_n <= 8192 ? 0 : 1;
     if (size_n / 32 <= narrow_coresident) return 0;
     if (size_k <= 2048 && size_n <= 8192) return 0;
     if (k_eff == 3) return -1;
@@ -462,7 +463,7 @@ LaunchPlan build_launch_plan(DeviceState& st, int m, int k, int n, int k2, bool 
                 const int tiles_k    = k / kExl3GemmTileK[shape];
                 const int tiles_n    = n / kExl3GemmTileN[shape];
                 const int max_slices = exl3_max(tiles_k * tiles_n, 1);
-                const int grid       = exl3_max(exl3_min(max_slices, st.num_sms), 1);
+                const int grid       = exl3_max(exl3_min(max_slices, occ * st.num_sms), 1);
                 const int slab_m     = exl3_min(m, kExl3GemmTileM[shape]);
                 const std::size_t a_had_bytes =
                     exl3_align_up(static_cast<std::size_t>(m) * k * sizeof(half), 256u);
@@ -552,7 +553,7 @@ std::size_t workspace_bytes(int m, int k, int n, int k2, int device) {
     // Tier 1a (Int8Sq) upper bound for m <= 2 (evaluating grid = 1024 gives exact worst-case ksplit).
     if (m <= 2 && (n % 256 == 0) && (n / 256 <= kSqCountersCap)) {
         for (bool residual : {false, true}) {
-            if (m == 2 && residual) continue;
+            if (m >= 2 && residual) continue;
             int ksplit = 0, rows_per = 0;
             sq_decomp(k, n, 1024, m, residual, ksplit, rows_per);
             if (ksplit <= kSqKsplitCap) {

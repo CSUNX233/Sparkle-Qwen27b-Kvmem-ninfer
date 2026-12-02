@@ -135,6 +135,8 @@ std::string serve_usage_text(const char* argv0) {
            "  --embedding-q4 | --embedding-q6\n"
            "                                store the token embedding as Q4 or Q6 while\n"
            "                                loading\n"
+           "  --embedding-host              keep the token embedding in zero-copy mapped host\n"
+           "                                memory rather than VRAM\n"
            "  --mtp-experts-q4              Qwen3.6-35B-A3B: store the MTP layer's routed\n"
            "                                experts in the text layers' formats\n"
            "  --gdn-state-fp16              keep the GDN recurrent state in FP16 (halves\n"
@@ -616,6 +618,8 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.embedding_q4 = true;
         } else if (arg == "--embedding-q6") {
             options.embedding_q6 = true;
+        } else if (arg == "--embedding-host") {
+            options.embedding_host = true;
         } else if (arg == "--mtp-experts-q4") {
             options.mtp_experts_q4 = true;
         } else if (arg == "--gdn-state-fp16") {

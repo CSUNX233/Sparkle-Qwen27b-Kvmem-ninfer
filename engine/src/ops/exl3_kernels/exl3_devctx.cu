@@ -89,7 +89,7 @@ void configure_all_kernel_attributes(const DeviceState& st) {
             for (bool add_res : {false, true}) {
                 // sq: M = 1 (both residual=false/true), M = 2 (residual=false only)
                 for (int M : {1, 2}) {
-                    if (M == 2 && residual) continue;
+                    if (M >= 2 && residual) continue;
                     void* fn = select_gemv_int8_sq_kernel(br.bits, br.half, M, residual, add_res);
                     if (!fn) continue;
                     const int rows_max = gemv_int8_sq_rows_max(M, residual);

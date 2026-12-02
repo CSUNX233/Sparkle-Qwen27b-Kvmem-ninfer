@@ -4,6 +4,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/evictable_weight_pool.h"
+#include "core/mapped_host_buffer.h"
 #include "core/weight_view.h"
 #include "ninfer/types.h"
 
@@ -37,6 +38,14 @@ struct PinnedPlacement {
     std::uint64_t alignment = 256;
 };
 
+// Offset inside the zero-copy mapped Host block (Residency::MappedHost).
+struct MappedHostPlacement {
+    ObjectHandle object;
+    std::uint64_t offset    = 0;
+    std::uint64_t bytes     = 0;
+    std::uint64_t alignment = 256;
+};
+
 struct HostPlacement {
     ObjectHandle object;
     // Already-read resources move into final storage without invalidating their byte views.
@@ -56,9 +65,11 @@ struct MaterializationPlan {
     // tail is a rank-0 feature: an offloaded rank holds nothing a Vision window may borrow.
     std::uint64_t evictable_tail_offset = 0;
     std::uint64_t evictable_tail_bytes  = 0;
-    std::uint64_t pinned_capacity_bytes = 0;
+    std::uint64_t pinned_capacity_bytes      = 0;
+    std::uint64_t mapped_host_capacity_bytes = 0;
     std::vector<DevicePlacement> device_objects;
     std::vector<PinnedPlacement> pinned_objects;
+    std::vector<MappedHostPlacement> mapped_host_objects;
     std::vector<HostPlacement> host_objects;
 
     [[nodiscard]] std::size_t device_rank_count() const noexcept {
@@ -79,11 +90,13 @@ struct MaterializationStats {
     std::uint64_t offloaded_device_capacity_bytes = 0;
     std::uint64_t retained_host_bytes   = 0;
     std::uint64_t owned_value_bytes     = 0;
-    std::uint64_t pinned_bytes          = 0; // page-locked Host block (Residency::Pinned)
-    std::uint64_t peak_staging_bytes    = 0;
-    std::size_t device_object_count     = 0;
-    std::size_t pinned_object_count     = 0;
-    std::size_t host_object_count       = 0;
+    std::uint64_t pinned_bytes             = 0; // page-locked Host block (Residency::Pinned)
+    std::uint64_t mapped_host_bytes        = 0; // zero-copy mapped Host block (Residency::MappedHost)
+    std::uint64_t peak_staging_bytes       = 0;
+    std::size_t device_object_count        = 0;
+    std::size_t pinned_object_count        = 0;
+    std::size_t mapped_host_object_count   = 0;
+    std::size_t host_object_count          = 0;
     double upload_seconds               = 0;
 };
 
@@ -101,6 +114,7 @@ public:
     [[nodiscard]] std::span<const std::byte> host_bytes(ObjectHandle handle) const;
     [[nodiscard]] bool has_device(ObjectHandle handle) const noexcept;
     [[nodiscard]] const WeightParent& pinned_parent(ObjectHandle handle) const;
+    [[nodiscard]] const WeightParent& mapped_host_parent(ObjectHandle handle) const;
     [[nodiscard]] std::span<const std::byte> pinned_block() const noexcept;
     // Present when the device backing was supplied by an eviction pool.
     [[nodiscard]] EvictableWeightPool* weight_pool() const noexcept { return pool_.get(); }
@@ -115,6 +129,7 @@ private:
     struct ObjectStorage {
         std::optional<WeightParent> device;
         std::optional<WeightParent> pinned;
+        std::optional<WeightParent> mapped_host;
         std::optional<WeightParent> host;
         std::vector<std::byte> host_data;
     };
@@ -126,6 +141,7 @@ private:
     // ever touches.
     std::vector<std::unique_ptr<DeviceArena>> arenas_;
     std::unique_ptr<PinnedHostBuffer> pinned_;
+    std::unique_ptr<MappedHostBuffer> mapped_host_;
     std::vector<ObjectStorage> objects_;
     MaterializationStats stats_;
 };

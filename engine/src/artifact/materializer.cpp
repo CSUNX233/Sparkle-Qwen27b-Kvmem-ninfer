@@ -162,6 +162,13 @@ const WeightParent& MaterializedArtifact::pinned_parent(ObjectHandle handle) con
     return *objects_[handle.index].pinned;
 }
 
+const WeightParent& MaterializedArtifact::mapped_host_parent(ObjectHandle handle) const {
+    if (handle.index >= objects_.size() || !objects_[handle.index].mapped_host) {
+        throw ArtifactError("object has no mapped Host weight backing");
+    }
+    return *objects_[handle.index].mapped_host;
+}
+
 std::span<const std::byte> MaterializedArtifact::pinned_block() const noexcept {
     if (!pinned_) { return {}; }
     return {static_cast<const std::byte*>(pinned_->data()), pinned_->size()};
@@ -255,6 +262,40 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         }
         out.stats_.pinned_bytes        = plan.pinned_capacity_bytes;
         out.stats_.pinned_object_count = plan.pinned_objects.size();
+    }
+    if (plan.mapped_host_capacity_bytes > std::numeric_limits<std::size_t>::max()) {
+        throw ArtifactError("mapped Host backing exceeds size_t");
+    }
+    if (!plan.mapped_host_objects.empty()) {
+        out.mapped_host_ = std::make_unique<MappedHostBuffer>(
+            static_cast<std::size_t>(plan.mapped_host_capacity_bytes));
+        auto* const host_block     = static_cast<std::byte*>(out.mapped_host_->host_data());
+        auto* const device_block   = static_cast<const std::byte*>(out.mapped_host_->device_data());
+        std::uint64_t previous_end = 0;
+        for (const auto& placement : plan.mapped_host_objects) {
+            reader.validate_object(placement.object);
+            const auto& geometry = reader.geometry(placement.object);
+            auto& storage        = out.objects_.at(placement.object.index);
+            if (storage.mapped_host || geometry.bytes != placement.bytes ||
+                placement.offset < previous_end || placement.alignment == 0 ||
+                placement.offset % placement.alignment != 0 ||
+                placement.offset > plan.mapped_host_capacity_bytes ||
+                placement.bytes > plan.mapped_host_capacity_bytes - placement.offset) {
+                throw ArtifactError("invalid or duplicate mapped Host placement");
+            }
+            previous_end = placement.offset + placement.bytes;
+            const std::span<std::byte> host_destination(host_block + placement.offset,
+                                                        static_cast<std::size_t>(placement.bytes));
+            reader.read_into(reader.directory().tensor(placement.object).offset, host_destination);
+            out.stats_.read_bytes =
+                checked_add(out.stats_.read_bytes, placement.bytes, "mapped Host read bytes");
+            const auto divisor =
+                read_divisor(reader, placement.object, geometry, host_destination, out.stats_);
+            storage.mapped_host =
+                WeightParent{geometry, device_block + placement.offset, divisor};
+        }
+        out.stats_.mapped_host_bytes        = plan.mapped_host_capacity_bytes;
+        out.stats_.mapped_host_object_count = plan.mapped_host_objects.size();
     }
     for (auto& placement : plan.host_objects) {
         reader.validate_object(placement.object);

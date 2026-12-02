@@ -1,15 +1,15 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "archives": [
     {
       "id": "engine",
-      "name": "ninfer-5070ti-win-x64-sm120a-v1.2.0.zip",
-      "url": "https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/download/v1.2.0/ninfer-5070ti-win-x64-sm120a-v1.2.0.zip",
-      "sha256": "e45c21e4327cb3020af39c884bf60edec3592aa3045d00d5d942346bdf2afe22",
+      "name": "ninfer-5070ti-win-x64-sm120a-v1.3.0.zip",
+      "url": "https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/download/v1.3.0/ninfer-5070ti-win-x64-sm120a-v1.3.0.zip",
+      "sha256": "08db8c7cbebf03d856b5347d18151e22f7e82aac3e0984d670e474c929cd1a5f",
       "files": [
         {
           "name": "ninfer-serve.exe",
-          "sha256": "f9a6b29cb7755b18ae02dcc130c17b5e28b2c97530c647db9936680bd5c2ad46"
+          "sha256": "8aed9bf81880e2e59dc27d3aa014ecb3f04eda50ec1ee0172fe80ac8f0387f0a"
         }
       ]
     },

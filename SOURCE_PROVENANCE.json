@@ -3,7 +3,7 @@
   "upstream": "https://github.com/iamwavecut/ninfer-all",
   "upstream_base_reported_by_bundle": "v0.11.0-rtx3090; KVMem integration reference 65dbd4f2",
   "original_git_history_available": false,
-  "engine_binary_sha256": "f9a6b29cb7755b18ae02dcc130c17b5e28b2c97530c647db9936680bd5c2ad46",
+  "engine_binary_sha256": "8aed9bf81880e2e59dc27d3aa014ecb3f04eda50ec1ee0172fe80ac8f0387f0a",
   "copy_count": 2407,
   "locally_recorded_modified_files": [
     "docs/serving.md",
@@ -86,7 +86,7 @@
     "contribution": "Provided the foundation distribution downloaded by the maintainer and resolved the reported infinite-loop issue.",
     "source": "Maintainer attribution supplied for this publication; not a claim of sole upstream authorship."
   },
-  "release_source_url": "https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/tree/v1.2.0",
+  "release_source_url": "https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/tree/v1.3.0",
   "previous_release": {
     "version": "1.1.0",
     "engine_binary_sha256": "8b2c195e32e3b58a3584b284679c990a07986691967f1b939b0fe31351559012",

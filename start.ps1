@@ -33,6 +33,16 @@ if ($cfg.PSObject.Properties['DraftTokens']) {
 $exl3Int8Mode = 'auto'
 if ($cfg.PSObject.Properties['Exl3Int8Mode']) { $exl3Int8Mode = [string]$cfg.Exl3Int8Mode }
 if ($exl3Int8Mode -notin @('auto', '0', '1', '2')) { throw 'Exl3Int8Mode must be auto, 0, 1, or 2.' }
+$embeddingHost = $false
+if ($cfg.PSObject.Properties['EmbeddingHost']) {
+    if ($cfg.EmbeddingHost -isnot [bool]) { throw 'EmbeddingHost must be a JSON boolean.' }
+    $embeddingHost = $cfg.EmbeddingHost
+}
+$wddmEvictableBudget = $false
+if ($cfg.PSObject.Properties['WddmEvictableBudget']) {
+    if ($cfg.WddmEvictableBudget -isnot [bool]) { throw 'WddmEvictableBudget must be a JSON boolean.' }
+    $wddmEvictableBudget = $cfg.WddmEvictableBudget
+}
 $engine = Resolve-ProjectPath $cfg.EnginePath
 $model = Resolve-ProjectPath $cfg.ModelPath
 if (-not (Test-Path -LiteralPath $engine) -or -not (Test-Path -LiteralPath $model)) { throw 'Engine/model missing. Run setup.ps1 first.' }
@@ -82,6 +92,8 @@ try {
         '--device-state-slots','0','--no-webui','--log-stats-interval-ms','5000','--host','127.0.0.1','--port',[string]$cfg.EnginePort)
     if ($visionCPU) { $engineArgs += @('--vision-cpu','--vision-max-merged','256') }
     if ($visionGPU) { $engineArgs += @('--vision','--vision-max-merged','256') }
+    if ($embeddingHost) { $engineArgs += @('--embedding-host') }
+    if ($wddmEvictableBudget) { $engineArgs += @('--wddm-evictable-budget') }
     $records.Add((Start-OwnedProcess 'engine' $engine $engineArgs $model (Split-Path $engine -Parent)))
     Write-LocalJson (Join-Path $script:RuntimeRoot 'processes.json') @($records.ToArray())
     Write-Host 'Loading model and CUDA graphs ...'

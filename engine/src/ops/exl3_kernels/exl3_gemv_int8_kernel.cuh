@@ -29,7 +29,7 @@ inline constexpr int kGemvStageMaxBytes = 8 * kGemvStageD * 16 * 8 * 4;
 inline constexpr int kSqKsplitCap    = 64;
 inline constexpr int kSqMinRows      = 16;
 inline constexpr int kSqRowsMax      = 512;
-inline constexpr int kSqWsQsumsInts  = 4 * kSqKsplitCap * 4; // per-slice-per-row {q_s, s1, s2, pad}, M <= 4
+inline constexpr int kSqWsQsumsInts  = 2 * kSqKsplitCap * 4; // per-slice-per-row {q_s, s1, s2, pad}, M <= 2
 
 template <int bits, bool HALF>
 __host__ __device__ constexpr int gemv_int8_twords() noexcept {
@@ -56,10 +56,11 @@ __host__ __device__ constexpr std::size_t gemv_int8_sq_smem_bytes(int bits, bool
                                                                   bool residual,
                                                                   int rows_per) noexcept {
     const std::size_t stage = static_cast<std::size_t>(gemv_int8_stage_bytes(bits, half));
+    const int epilogue_chunks = (2 * M < (kInt8NumThreads >> 5)) ? (2 * M) : (kInt8NumThreads >> 5);
     return static_cast<std::size_t>(rows_per) * 16u * 2u +
            static_cast<std::size_t>(rows_per) * 16u * 4u * static_cast<std::size_t>(M) *
                static_cast<std::size_t>(residual ? 2 : 1) +
-           stage + static_cast<std::size_t>(2 * M * 128 * 4);
+           stage + static_cast<std::size_t>(epilogue_chunks * 128 * 4);
 }
 
 __host__ __device__ constexpr std::size_t gemv_int8_coop_max_smem_bytes(int bits,
@@ -749,43 +750,50 @@ __device__ __forceinline__ void gemv_int8_epilogue_group_sq_bf16(
     const int* __restrict__ partials, const float* __restrict__ qsums, int pstride, int ksplit,
     int size_m, __nv_bfloat16* __restrict__ C, const half* __restrict__ svh,
     float* __restrict__ sh_tmp, int nb256, int size_n) {
-    const int warp = threadIdx.x >> 5;
-    const int lane = threadIdx.x & 31;
-    const int row  = warp >> 1;
-    if (warp >= 2 * M || row >= size_m) return;
+    const int warp      = threadIdx.x >> 5;
+    const int lane      = threadIdx.x & 31;
+    constexpr int nwarp = kInt8NumThreads >> 5;
 
     const float k_inv  = __half2float(__ushort_as_half(kMul1KInvU16));
     const float k_bias = __half2float(__ushort_as_half(kMul1KBiasU16));
     const float aff    = 1024.0f * k_inv + k_bias;
+    float* tmp         = sh_tmp + warp * 128;
 
-    const int base = nb256 * 256 + (warp & 1) * 128;
-    float* tmp     = sh_tmp + warp * 128;
-    float acc[4]   = {};
-    float corr     = 0.0f;
-    for (int sl = 0; sl < ksplit; ++sl) {
-        const int idx   = sl * M + row;
-        const float q_s = qsums[4 * idx];
-        float suma      = q_s * static_cast<float>(reinterpret_cast<const int*>(qsums)[4 * idx + 1]);
-        const int* p    = partials + static_cast<std::size_t>(idx) * pstride + base;
-#pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            acc[i] += q_s * static_cast<float>(__ldcg(p + lane * 4 + i));
-        }
-        if constexpr (residual) {
-            const float q2_s = q_s * (1.0f / 254.0f);
-            suma += q2_s * static_cast<float>(reinterpret_cast<const int*>(qsums)[4 * idx + 2]);
+    for (int w = warp; w < 2 * M; w += nwarp) {
+        const int row = w >> 1;
+        if (row >= size_m) break;
+
+        const int base = nb256 * 256 + (w & 1) * 128;
+        float acc[4]   = {};
+        float corr     = 0.0f;
+        for (int sl = 0; sl < ksplit; ++sl) {
+            const int idx   = sl * M + row;
+            const float q_s = qsums[4 * idx];
+            float suma =
+                q_s * static_cast<float>(reinterpret_cast<const int*>(qsums)[4 * idx + 1]);
+            const int* p = partials + static_cast<std::size_t>(idx) * pstride + base;
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
-                acc[i] += q2_s * static_cast<float>(__ldcg(p + size_n + lane * 4 + i));
+                acc[i] += q_s * static_cast<float>(__ldcg(p + lane * 4 + i));
             }
-        }
-        corr += aff * suma;
-    }
+            if constexpr (residual) {
+                const float q2_s = q_s * (1.0f / 254.0f);
+                suma +=
+                    q2_s * static_cast<float>(reinterpret_cast<const int*>(qsums)[4 * idx + 2]);
 #pragma unroll
-    for (int i = 0; i < 4; ++i) tmp[lane * 4 + i] = k_inv * acc[i] + corr;
-    __syncwarp();
-    had_f_to_bf16_r_128_inner<true, add_residual>(
-        tmp, C + static_cast<std::size_t>(row) * size_n + base, svh + base, kInvSqrt128);
+                for (int i = 0; i < 4; ++i) {
+                    acc[i] += q2_s * static_cast<float>(__ldcg(p + size_n + lane * 4 + i));
+                }
+            }
+            corr += aff * suma;
+        }
+#pragma unroll
+        for (int i = 0; i < 4; ++i) tmp[lane * 4 + i] = k_inv * acc[i] + corr;
+        __syncwarp();
+        had_f_to_bf16_r_128_inner<true, add_residual>(
+            tmp, C + static_cast<std::size_t>(row) * size_n + base, svh + base, kInvSqrt128);
+        __syncwarp();
+    }
 }
 
 } // namespace detail_int8
@@ -1013,5 +1021,47 @@ __global__ __launch_bounds__(kInt8NumThreads) void exl3_gemv_int8_coop_kernel(
 }
 
 #endif // defined(__CUDACC__)
+
+#define EXL3_DEFINE_INT8_SQ_SEL(NAME, BITS, HALF)                                          \
+    void* NAME(int M, bool residual, bool add_residual) {                                  \
+        if (M == 1) {                                                                      \
+            if (residual) {                                                                \
+                return add_residual                                                        \
+                           ? reinterpret_cast<void*>(                                      \
+                                 exl3_gemv_int8_sq_kernel<BITS, 1, true, true, HALF>)      \
+                           : reinterpret_cast<void*>(                                      \
+                                 exl3_gemv_int8_sq_kernel<BITS, 1, true, false, HALF>);    \
+            }                                                                              \
+            return add_residual                                                            \
+                       ? reinterpret_cast<void*>(                                          \
+                             exl3_gemv_int8_sq_kernel<BITS, 1, false, true, HALF>)         \
+                       : reinterpret_cast<void*>(                                          \
+                             exl3_gemv_int8_sq_kernel<BITS, 1, false, false, HALF>);       \
+        }                                                                                  \
+        if (M == 2 && !residual) {                                                         \
+            return add_residual                                                            \
+                       ? reinterpret_cast<void*>(                                          \
+                             exl3_gemv_int8_sq_kernel<BITS, 2, false, true, HALF>)         \
+                       : reinterpret_cast<void*>(                                          \
+                             exl3_gemv_int8_sq_kernel<BITS, 2, false, false, HALF>);       \
+        }                                                                                  \
+        return nullptr;                                                                    \
+    }
+
+#define EXL3_DEFINE_INT8_COOP_SEL(NAME, BITS, HALF)                                        \
+    void* NAME(bool residual, bool add_residual) {                                         \
+        if (residual) {                                                                    \
+            return add_residual                                                            \
+                       ? reinterpret_cast<void*>(                                          \
+                             exl3_gemv_int8_coop_kernel<BITS, true, true, HALF>)           \
+                       : reinterpret_cast<void*>(                                          \
+                             exl3_gemv_int8_coop_kernel<BITS, true, false, HALF>);         \
+        }                                                                                  \
+        return add_residual                                                                \
+                   ? reinterpret_cast<void*>(                                              \
+                         exl3_gemv_int8_coop_kernel<BITS, false, true, HALF>)              \
+                   : reinterpret_cast<void*>(                                              \
+                         exl3_gemv_int8_coop_kernel<BITS, false, false, HALF>);            \
+    }
 
 } // namespace ninfer::ops::exl3

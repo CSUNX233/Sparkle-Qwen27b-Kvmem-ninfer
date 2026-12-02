@@ -59,6 +59,8 @@ ParameterReference Binder::binding(std::string name, const Binding& binding, Sha
             require_device(part.object);
         } else if (residency == Residency::Pinned) {
             require_pinned(part.object);
+        } else if (residency == Residency::MappedHost) {
+            require_mapped_host(part.object);
         } else if (residency == Residency::Host) {
             (void)host_object(part.object);
         }
@@ -137,6 +139,16 @@ void Binder::require_pinned(ObjectHandle object) {
     auto& demand         = demands_.at(object.index);
     demand.alignment     = std::max(demand.alignment, geometry.alignment);
     if (!demand.pinned_order) { demand.pinned_order = next_pinned_order_++; }
+}
+
+void Binder::require_mapped_host(ObjectHandle object, std::uint64_t alignment) {
+    const auto& geometry = reader_.geometry(object);
+    if (!alignment || (alignment & (alignment - 1))) {
+        throw ArtifactError("mapped host alignment must be a power of two");
+    }
+    auto& demand     = demands_.at(object.index);
+    demand.alignment = std::max({demand.alignment, alignment, geometry.alignment});
+    if (!demand.mapped_host_order) { demand.mapped_host_order = next_mapped_host_order_++; }
 }
 
 std::span<const std::byte> Binder::host_object(ObjectHandle object) {
@@ -241,6 +253,7 @@ MaterializationPlan Binder::finish(std::uint64_t evictable_alignment) && {
     };
     std::vector<std::size_t> evictable;
     std::vector<std::size_t> pinned;
+    std::vector<std::size_t> mapped_host;
     // Placements are emitted rank by rank so each rank's offsets stay ascending, which is what
     // materialization validates. Rank 0 first keeps a single-device plan byte-for-byte what it was.
     std::vector<std::vector<std::size_t>> resident(rank_count);
@@ -250,7 +263,13 @@ MaterializationPlan Binder::finish(std::uint64_t evictable_alignment) && {
             throw ArtifactError(reader_.directory().tensor(ObjectHandle{i}).id +
                                 ": a pinned object cannot also have device or Host placement");
         }
+        if (demand.mapped_host_order && (demand.device || demand.host || demand.pinned_order)) {
+            throw ArtifactError(
+                reader_.directory().tensor(ObjectHandle{i}).id +
+                ": a mapped host object cannot also have device, Host, or pinned placement");
+        }
         if (demand.pinned_order) { pinned.push_back(i); }
+        if (demand.mapped_host_order) { mapped_host.push_back(i); }
         if (!demand.device) { continue; }
         if (demand.evict_rank != 0) {
             // The evictable tail exists so a Vision encode window can borrow weight memory on the
@@ -290,6 +309,19 @@ MaterializationPlan Binder::finish(std::uint64_t evictable_alignment) && {
             align_up(plan.pinned_capacity_bytes, demand.alignment, "pinned Host offset");
         plan.pinned_objects.push_back({handle, offset, bytes, demand.alignment});
         plan.pinned_capacity_bytes = checked_add(offset, bytes, "pinned Host capacity");
+    }
+    std::sort(mapped_host.begin(), mapped_host.end(), [&](std::size_t a, std::size_t b) {
+        return *demands_[a].mapped_host_order < *demands_[b].mapped_host_order;
+    });
+    for (const std::size_t index : mapped_host) {
+        const ObjectHandle handle{index};
+        const auto& demand = demands_[index];
+        const auto bytes   = reader_.geometry(handle).bytes;
+        const auto offset =
+            align_up(plan.mapped_host_capacity_bytes, demand.alignment, "mapped Host offset");
+        plan.mapped_host_objects.push_back({handle, offset, bytes, demand.alignment});
+        plan.mapped_host_capacity_bytes =
+            checked_add(offset, bytes, "mapped Host capacity");
     }
     for (std::size_t i = 0; i < demands_.size(); ++i) {
         if (demands_[i].host) {

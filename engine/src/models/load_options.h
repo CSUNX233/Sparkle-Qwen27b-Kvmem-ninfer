@@ -20,6 +20,7 @@ struct LoadOptions {
     bool lm_head_q6     = false;
     bool embedding_q4   = false;
     bool embedding_q6   = false;
+    bool embedding_host = false;
     bool mtp_experts_q4 = false;
     // Execution selection carried with the instance: admit the integer small-T gate_up route at
     // verify widths (see execution::DenseParameters::verify_gate_up_policy).
@@ -111,6 +112,7 @@ struct LoadOptions {
             .lm_head_q6     = options.lm_head_q6,
             .embedding_q4   = options.embedding_q4,
             .embedding_q6   = options.embedding_q6,
+            .embedding_host = options.embedding_host,
             .mtp_experts_q4 = options.mtp_experts_q4,
             .mlp_a8_decode  = options.mlp_a8_decode,
             .prefill_a8     = options.prefill_a8,
