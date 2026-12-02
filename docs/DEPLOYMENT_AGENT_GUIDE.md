@@ -1,8 +1,8 @@
 # 部署与维护交接手册：给使用者和 Agent
 
-> **当前发布：v1.2.0。** 当前引擎与依赖版本以 [下载清单](../config/downloads.json) 为准；图片边界修复、DSH 压缩恢复及验证限制见 [v1.2.0 说明](RELEASE_V1.2.0.md)。本文其余具体版本叙述保留当时历史记录。
+> **当前发布：v1.3.0。** 当前引擎与依赖版本以 [下载清单](../config/downloads.json) 为准；EXL3 原生集成、`--wddm-evictable-budget`、`--embedding-host`、`rk8v4` 与 `chunk 512` 实测见 [v1.3.0 说明](RELEASE_V1.3.0.md)，v1.2.0 历史说明见 [v1.2.0 说明](RELEASE_V1.2.0.md)。本文其余历史版本叙述保留当时记录。
 
-适用：本仓库的 Windows / RTX 5070 Ti Laptop 12GB / Qwen3.8-27B GSQ-RCO IQ3_XXS + MTP 部署。版本与参数核对日期：**2026-10-24**。先读本文，再按需查阅专项文档；仓库更新后以当前脚本、清单和 lockfile 为准。
+适用：本仓库的 Windows / RTX 5070 Ti Laptop 12GB（以及 16GB+ 显卡）/ **Qwen3.8-27B EXL3 `SCP_3.00bpw` + MTP4**（推荐）或 GSQ-RCO IQ3_XXS + MTP3 部署。先读本文和 [v1.3.0 说明](RELEASE_V1.3.0.md)，再按需查阅专项文档；仓库更新后以当前脚本、清单和 lockfile 为准。
 
 **部署目标：保住已有模型质量、长上下文和缓存续接速度，先完成已验证的默认部署，再逐项优化。** 维护者已在这台 12GB 笔记本上稳定使用，并反馈 200K 上下文日常任务仍稳定、重复任务更快；满 256K 的整模型压力测试尚未完成。多位使用者反馈 RTX30系及以后、12GB以上可稳定运行，16GB可选更大IQ3_S模型；本次sm120a附件仍仅50系，30/40系须对应架构构建。
 
@@ -19,46 +19,50 @@
 仓库根目录的 [AGENTS.md](../AGENTS.md) 也指向本文，供支持仓库指令的 Agent 自动发现；它不会把整份手册塞进每一次普通模型请求。
 
 ```text
-请部署或维护这个仓库。先读 docs/DEPLOYMENT_AGENT_GUIDE.md、docs/INSTALL.md，
-以及任务目录内适用的 AGENTS.md；核对实际源码，不把文档里的推测当成实测。
+请部署或维护 Sparkle-Qwen27b-Kvmem-ninfer（v1.3.0）。先读 docs/DEPLOYMENT_AGENT_GUIDE.md、
+docs/RELEASE_V1.3.0.md、docs/MODELS.md、docs/INSTALL.md 及根目录 AGENTS.md；核对实际源码与清单，不把文档里的推测当成实测。
 
 项目目录：<例如 D:\AI\ninfer-local>
-模型路径：<v3 .ninfer 路径；没有则按 docs/MODELS.md 下载并转换>
+目标方案：<EXL3 12GB（SCP_3.00bpw，推荐）/ EXL3 16GB（SCP_4.00bpw）/ GSQ-RCO IQ3_XXS>
+模型路径：<v3 .ninfer 路径；没有则按 docs/MODELS.md 从 Hugging Face 下载并转换>
 机器：<显卡完整名称/显存、CPU、RAM、Windows、驱动版本>
-当前任务：<首次部署/启动失败/缓存变慢/工具失败/优化>
+当前任务：<首次部署/升级到 v1.3.0/视觉开启/缓存或预填充调优/排错>
 
-先做只读检查：版本、GPU 占用、端口、已有服务、模型及依赖文件。
-下载、venv、缓存、日志尽量放项目所在 D 盘；沿用隔离的 runtime/dsh-home。
-新部署按固定版本与 SHA-256 获取依赖，使用 npm ci，不擅自升级到 latest。
-保留 xhigh、采样、量化、检索预算、MTP 和缓存策略，先建立可复现基线。
-新部署先从完整保守组合 DeviceKV=36864 / RetrieveTokens=3840 起步，
-配套 sink=12288、recent=19456、HostKV=7168MiB、RK4V4 + GDN FP32、MTP3、chunk128。
-v1.1.0 默认 RK4V4；同池比 NVFP4 少约 20 MiB，NVFP4 不是省显存选项。
-旧配置缺少 KVDType 也默认 RK4V4；切换前说明缓存重建和输出可能变化。
-不要直接复制维护者进阶档39168/6144，更不要只缩页池而保持装不下的窗口。
-先清理实际独显占用，通过启动、短任务、缓存和工具续接，记录CUDA余量；
-之后逐档加大，并验证相应长度的召回与峰值，失败恢复上一档。
-CUDA 驱动系统内存回退强烈建议仅对实际引擎 exe 禁用；保留 7 GiB Host KV。
-核显/独显混合模式和 Edge 核显偏好由用户配置；公开脚本不自动改驱动或显卡模式。
-不要批量杀掉 node/Edge/Python，不修改全局代理，不清空模型或会话。
-涉及停止正在工作的服务、驱动/显卡设置或资源压力测试时，先说明实际影响并遵循授权。
-女娲及人物技能只在用户明确点名时启用；普通部署和 debug 不自动接入。
-
-下一步明确时，用读取、最小实现或测试取得新证据，再继续深入思考。
-复杂问题保留充分分析；不用缩短思考、删历史或强制结束来伪装提速。
-每次只改变一个相关变量，记录前后版本、参数、指标和回滚方法。
-分别验证引擎 API、缓存守卫、dsh、工具；网页打开不代表整套 Agent 验收成功。
-交付实际通过/失败的检查、相关文件和未验证项；按真实结果更新待办。
-公开材料必须脱敏，不能上传登录 URL/token、用户会话或原始私有日志。
+1. 先做只读检查：git 分支与 HEAD、config/downloads.json 与引擎 SHA-256（v1.3.0 应为 8aed9bf8...）、
+   GPU 显存占用、1234/1236/3080 端口、已有服务、Node 24+、VC++ x64 运行库、模型及依赖文件。
+   下载、.venv-convert、缓存、日志尽量放项目所在盘（如 D 盘）；沿用隔离的 runtime/dsh-home。
+   预编译附件仅适用 Windows x64 / RTX 50 系 (sm120a)；RTX 30/40 系按 docs/BUILD.md 对应架构编译，禁止改名替代。
+2. 若无 .ninfer 制品，按 docs/MODELS.md 下载对应分支并转换：
+   - 12GB 推荐 EXL3：turboderp/Qwen3.8-27B-exl3 (--revision SCP_3.00bpw)，使用 `--recipe exl3_12gb`
+   - 16GB 推荐 EXL3：turboderp/Qwen3.8-27B-exl3 (--revision SCP_4.00bpw)，使用 `--recipe exl3_16gb`
+   - 需要 CPU 视觉时 `--components text,vision,mtp`，纯文字使用 `--components text,mtp`
+3. 安装与预设：执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Preset 12gb-exl3 -ModelPath "<.ninfer路径>"`
+   （16GB 用 `-Preset 16gb-exl3`；传统 GGUF 用 `-Preset 12gb`；纯 API 加 `-SkipDsh`）。
+   v1.3.0 `12gb-exl3` 默认参数：
+   - `DeviceKV=49152`、`SinkTokens=14336`、`RecentTokens=26624`、`RetrieveTokens=6144`、`HostKVMiB=7168`、`MaxContext=262144`
+   - `KVDType=rk8v4`（GDN FP32）、`PrefillChunk=512`、`DraftTokens=4`、`Exl3Int8Mode="2"`
+   - `EmbeddingHost=true`（`--embedding-host`）、`WddmEvictableBudget=true`（`--wddm-evictable-budget`）
+   - `ReasoningEffort="xhigh"`、`AnswerPenaltyScope="answer"`、`PostThinkingSampler="temp=0.25,top_p=0.9,presence=0.4"`
+   - 若用户要求开启视觉，配含 vision 的 .ninfer 并设 `VisionCPU=true`（`--vision-cpu --vision-max-merged 256`）
+4. 显存与回退护栏：
+   - 推荐开启混合显卡模式，把桌面/浏览器交给核显；NVIDIA 控制面板仅对实际 `ninfer-serve.exe`
+     设置 `CUDA - Sysmem Fallback Policy = Prefer No Sysmem Fallback`（保留 7 GiB KVMem Host KV）。
+   - 若 12GB 环境出现 WDDM/VRAM 吃紧或分配失败，禁止只缩 DeviceKV 而保留装不下的窗口；
+     按完整配套回落：`DeviceKV=36864` / `SinkTokens=12288` / `RecentTokens=19456` / `RetrieveTokens=3840` / `KVDType=rk4v4` / `PrefillChunk=128`。
+5. 安全与验收：
+   - 新部署按 config/downloads.json 校验 SHA-256，dsh 依赖使用 `npm ci`，不擅自升级到 latest。
+   - 不要批量杀掉 node/Edge/Python，不修改全局代理，不清空模型或用户会话；启停只针对本安装进程。
+   - 按 1234（引擎 `/health` + `/v1/chat/completions`）、1236（cache_guard）、3080（dsh）及真实工具调用分层验收，
+     记录显存余量（nvidia-smi）、prefill 吞吐与解码速度，日志先脱敏，绝不公开登录 URL/token。
 ```
 
 ## 2. 版本清单与实际来源
 
-**源码 `main` 与引擎 Release 是两层版本。** 当前安装器下载 `v0.1.5` 引擎，在 v0.1.4 上增加 C2.1 长锚点及批量冷页回迁，保留检索上下文、decode 历史索引和缓存问句保护；后续 dsh 模块、脚本和文档可由新的源码提交提供。报告问题时同时记录 `git rev-parse HEAD` 与引擎 SHA-256，不能只说“最新版”。
+**源码分支与引擎 Release 是两层版本。** 当前安装器按 [下载清单](../config/downloads.json) 获取 `v1.3.0` 引擎（原生 EXL3 + WDDM 可逐出权重预算 + `--embedding-host` + C2.1 长锚点），保留检索上下文、decode 历史索引和缓存问句保护；报告问题时同时记录 `git rev-parse HEAD` 与引擎 SHA-256，不能只说“最新版”。
 
 | 组件 | 当前固定值 / 验证值 | 核对位置与说明 |
 |---|---|---|
-| 发布引擎 | `v0.1.5`，Windows x64 / `sm120a` | [下载清单](../config/downloads.json)；实际 exe 哈希见下方 |
+| 发布引擎 | `v1.3.0`，Windows x64 / `sm120a` | [下载清单](../config/downloads.json)；实际 exe 哈希见下方 |
 | 原源码链 | 分享包报告 `v0.11.0-rtx3090`，KVMem 参考 `65dbd4f2` | [来源记录](../SOURCE_PROVENANCE.json)；缺少原完整 Git 历史，不当作当前二进制版本 |
 | CUDA 构建工具链 | `13.0.48`；MSVC v143 `14.44.35207` | [源码编译](BUILD.md)；运行预编译包无需完整 CUDA Toolkit |
 | cuBLAS | `13.0.0.19`，`cublas64_13.dll` / `cublasLt64_13.dll` | NVIDIA 固定归档，安装器逐文件校验 |
@@ -74,13 +78,13 @@ CUDA 驱动系统内存回退强烈建议仅对实际引擎 exe 禁用；保留 
 | Python | 模型转换文档使用 `3.11`；开发规则测试使用 `3.10.11` | 纯文字服务/网页运行不要求 Python；基准脚本只用标准库 |
 | 转换依赖 | CPU torch、numpy、safetensors、huggingface_hub、gguf | [转换流程](MODELS.md)；该流程未完整锁定 Python 包版本，成功转换时记录实际版本 |
 
-本版引擎 `ninfer-serve.exe` 的 SHA-256：
+当前 `v1.3.0` 引擎 `ninfer-serve.exe` 的 SHA-256（v0.1.5 历史值为 `38bc4d8c...`，v1.2.0 历史值为 `f9a6b29c...`）：
 
 ```text
-38bc4d8c6be07afd6c74b902cc33403bf2ee139a2c50129d363d68d74a7609d6
+8aed9bf81880e2e59dc27d3aa014ecb3f04eda50ec1ee0172fe80ac8f0387f0a
 ```
 
-原版GSQ模型精确文件：`ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF` 的 **`Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf`**，转换成含 `text,mtp` 的 **v3 `.ninfer`**。Huihui Swift变体、模型 revision、tokenizer 来源与转换命令见 [MODELS.md](MODELS.md)。GitHub附件不包含权重，夸克包分无模型版和GSQ文字+MTP加完整Huihui文字+视觉+MTP版，默认GSQ纯文字、不启用视觉；完整版不含单独Huihui纯文字副本。不能把 GGUF 路径直接传给服务器，也不能将不带 MTP 的文件套用这套启动参数。
+v1.3.0 默认推荐 `turboderp/Qwen3.8-27B-exl3`（`SCP_3.00bpw` / `SCP_4.00bpw`）；原版 GSQ 模型精确文件仍为 `ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF` 的 **`Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf`**，均需转换成含 `text,mtp`（或可选 `text,vision,mtp`）的 **v3 `.ninfer`**。Huihui Swift 变体、模型 revision、tokenizer 来源与转换命令见 [MODELS.md](MODELS.md)。GitHub 附件不包含权重，不能把裸 GGUF 或裸 EXL3 目录路径直接传给服务器。
 
 v0.1.5 默认启用滚动/消费长锚点与batch32回迁：Host state slots=8、spacing=49152、每continuation最多2个，Device state slots=0。公开页池仍36864/3840。VisionCPU缺省false；完整版可显式切换CPU视觉，见[离线包说明](OFFLINE_BUNDLE.md)。构建与测试边界见[C2.1移植记录](C2P1_V014_PORT.md)。
 

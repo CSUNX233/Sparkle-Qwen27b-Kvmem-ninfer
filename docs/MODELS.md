@@ -1,6 +1,59 @@
 # 模型来源和转换
 
-GitHub发布引擎、转换工具及部署代码，**GitHub不捆绑权重**；维护者提供无模型包及完整版；完整版包含下面两份已转换文字模型与额外完整CPU视觉制品。本机验证的是以下组合，不代表所有 Qwen 变体都已验证：
+GitHub发布引擎、转换工具及部署代码，**GitHub不捆绑权重**；请按需选用 **EXL3（v1.3.0 推荐）** 或 **GSQ-RCO GGUF（v1.2.0 兼容）** 并转换为 **v3 `.ninfer`**。维护者此前另提供过 v0.1.5 网盘整合包。本机验证的是以下组合，不代表所有 Qwen 变体都已验证。
+
+## 方案 A：EXL3 `SCP_` + MTP（v1.3.0 推荐）
+
+| 显存档位 | 推荐分支 | 原始磁盘体积 | 对应下载入口 |
+|---|---|---:|---|
+| **12GB 显卡** | `SCP_3.00bpw`（H4 + 4b MTP + BF16 embed） | 12.25 GiB | [`turboderp/Qwen3.8-27B-exl3` (`SCP_3.00bpw`)](https://huggingface.co/turboderp/Qwen3.8-27B-exl3/tree/SCP_3.00bpw) |
+| **16GB 显卡** | `SCP_4.00bpw`（H5 + 4b MTP + BF16 embed） | 15.23 GiB | [`turboderp/Qwen3.8-27B-exl3` (`SCP_4.00bpw`)](https://huggingface.co/turboderp/Qwen3.8-27B-exl3/tree/SCP_4.00bpw) |
+| **极限显存备选** | `SCP_2.20bpw` | 9.73 GiB | [`turboderp/Qwen3.8-27B-exl3` (`SCP_2.20bpw`)](https://huggingface.co/turboderp/Qwen3.8-27B-exl3/tree/SCP_2.20bpw) |
+| **基础架构 / 许可参考** | `Qwen/Qwen3.8-27B` | — | [`Qwen/Qwen3.8-27B`](https://huggingface.co/Qwen/Qwen3.8-27B)（Apache-2.0） |
+
+### 1. 下载 EXL3 模型分片
+
+准备 Python 3.11 环境与依赖，从 Hugging Face 指定分支下载对应权重目录（以 12GB 的 `SCP_3.00bpw` 为例，16GB 替换为 `SCP_4.00bpw`）：
+
+```powershell
+py -3.11 -m venv .venv-convert
+.\.venv-convert\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+.\.venv-convert\Scripts\python.exe -m pip install numpy safetensors huggingface_hub gguf
+.\.venv-convert\Scripts\hf.exe download turboderp/Qwen3.8-27B-exl3 --revision SCP_3.00bpw --local-dir models/Qwen3.8-27B-exl3-SCP_3.00bpw
+```
+
+### 2. 转换为 EXL3 v3 `.ninfer`
+
+在项目根目录执行：
+
+- 12GB 卡片使用 `--recipe exl3_12gb`（将 `embed_tokens` 压缩为 `q4_g64_fp16`，配合 `--embedding-host` 与 `--wddm-evictable-budget`）
+- 16GB 卡片使用 `--recipe exl3_16gb`（将 `embed_tokens` 压缩为 `q5_g64_fp16`）
+
+```powershell
+$projectPython = (Resolve-Path .\.venv-convert\Scripts\python.exe).Path
+Push-Location engine
+& $projectPython -m tools.convert `
+  --model ../models/Qwen3.8-27B-exl3-SCP_3.00bpw `
+  --recipe exl3_12gb `
+  --components text,mtp `
+  --resource chat_template.jinja=../templates/chat_template_qwen3.8-enhanced.jinja `
+  --proposal --name qwen3.8-27b-exl3-scp3 --device cpu `
+  --out ../models/qwen3.8-27b-exl3-scp3.ninfer
+Pop-Location
+```
+
+如需一并打包视觉塔（用于 `--vision-cpu --vision-max-merged 256`），可将 `--components text,mtp` 改为 `--components text,vision,mtp` 并启用 `VisionCPU: true`。转换完成后即可执行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 `
+  -Preset 12gb-exl3 `
+  -ModelPath "models/qwen3.8-27b-exl3-scp3.ninfer"
+.\start.cmd
+```
+
+---
+
+## 方案 B：GSQ-RCO GGUF + MTP（经典兼容路径）
 
 | 组件 | 来源 | 发布检查时的许可 |
 |---|---|---|
@@ -12,7 +65,7 @@ GitHub发布引擎、转换工具及部署代码，**GitHub不捆绑权重**；�
 
 发布检查的仓库 revision：Qwen `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`；ISTA-DASLab `d562806dbafae37109975e970aae91b43e73b440`。模型下载、镜像和再次分发应保留相应模型卡与许可证；使用其他微调模型时重新核对其许可。
 
-## 下载和转换文本 + MTP
+### 下载和转换 GGUF 文本 + MTP
 
 可以在 Hugging Face 网页下载 GGUF，基础目录只需 config、tokenizer 等元数据，不需要再下载完整 BF16 语言权重。以下命令使用 Python 3.11 环境和 CPU torch，所有路径可放在 D 盘：
 

@@ -4,7 +4,7 @@ Initialize-LocalEnvironment
 $cfg = Read-LocalConfig $Config
 $kvDType = 'rk4v4'
 if ($cfg.PSObject.Properties['KVDType']) { $kvDType = [string]$cfg.KVDType }
-if ($kvDType -notin @('nvfp4', 'rk4v4')) { throw 'KVDType must be nvfp4 or rk4v4. See docs/INSTALL.md.' }
+if ($kvDType -notin @('nvfp4', 'rk4v4', 'rk8v4')) { throw 'KVDType must be nvfp4, rk4v4, or rk8v4. See docs/INSTALL.md.' }
 $overlapPredecessor = $true
 if ($cfg.PSObject.Properties['OverlapPredecessor']) {
     if ($cfg.OverlapPredecessor -isnot [bool]) { throw 'OverlapPredecessor must be a JSON boolean.' }
@@ -42,6 +42,17 @@ $wddmEvictableBudget = $false
 if ($cfg.PSObject.Properties['WddmEvictableBudget']) {
     if ($cfg.WddmEvictableBudget -isnot [bool]) { throw 'WddmEvictableBudget must be a JSON boolean.' }
     $wddmEvictableBudget = $cfg.WddmEvictableBudget
+}
+$prefillChunk = 128
+if ($cfg.PSObject.Properties['PrefillChunk']) {
+    if ($cfg.PrefillChunk -isnot [int] -and $cfg.PrefillChunk -isnot [long]) { throw 'PrefillChunk must be a multiple of 128.' }
+    $prefillChunk = [int]$cfg.PrefillChunk
+    if ($prefillChunk -lt 128 -or ($prefillChunk % 128) -ne 0 -or $prefillChunk -gt 4096) { throw 'PrefillChunk must be a multiple of 128 between 128 and 4096.' }
+}
+$postThinkingSampler = 'temp=0.7,top_p=0.95,presence=1.0'
+if ($cfg.PSObject.Properties['PostThinkingSampler']) {
+    $postThinkingSampler = [string]$cfg.PostThinkingSampler
+    if ([string]::IsNullOrWhiteSpace($postThinkingSampler)) { throw 'PostThinkingSampler must not be empty.' }
 }
 $engine = Resolve-ProjectPath $cfg.EnginePath
 $model = Resolve-ProjectPath $cfg.ModelPath
@@ -84,9 +95,9 @@ try {
     }
     $engineArgs=@($model,'--model-id',$cfg.ModelId,'--chat-template',(Join-Path $PSScriptRoot 'templates/chat_template_qwen3.8-enhanced.jinja'),
         '--max-context',[string]$cfg.MaxContext,'--kv-capacity',[string]$cfg.DeviceKV,'--max-concurrency','1','--max-shared-prefixes','0',
-        '--kv-dtype',$kvDType,'--host-kv-mib',[string]$cfg.HostKVMiB,'--cuda-graph-allowance-mib','64','--prefill-chunk','128',
+        '--kv-dtype',$kvDType,'--host-kv-mib',[string]$cfg.HostKVMiB,'--cuda-graph-allowance-mib','64','--prefill-chunk',[string]$prefillChunk,
         '--spec','mtp','--draft-tokens',[string]$draftTokens,'--default-max-tokens','0','--kv-lease-growth',
-        '--default-reasoning-effort',$cfg.ReasoningEffort,'--presence-penalty','1.0','--post-thinking-sampler','temp=0.7,top_p=0.95,presence=1.0',
+        '--default-reasoning-effort',$cfg.ReasoningEffort,'--presence-penalty','1.0','--post-thinking-sampler',$postThinkingSampler,
         '--recover-invariant-failures','--context-cache-policy','rolling','--release-diverged-checkpoints','--recency-eviction',
         '--host-state-slots','8','--auto-long-anchors','--long-anchor-spacing','49152','--max-long-anchors-per-continuation','2',
         '--device-state-slots','0','--no-webui','--log-stats-interval-ms','5000','--host','127.0.0.1','--port',[string]$cfg.EnginePort)

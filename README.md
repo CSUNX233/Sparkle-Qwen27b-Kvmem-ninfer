@@ -8,12 +8,12 @@
 
 NInfer 推理 · KVMem 分层 KV · MTP3 推测解码 · dsh Agent 工作台
 
-[![Version](https://img.shields.io/badge/version-v1.2.0-2ea44f?style=flat-square)](docs/RELEASE_V1.2.0.md)
-[![Engine](https://img.shields.io/badge/engine-f9a6b29c-0969da?style=flat-square)](docs/RELEASE_V1.2.0.md)
+[![Version](https://img.shields.io/badge/version-v1.3.0-2ea44f?style=flat-square)](docs/RELEASE_V1.3.0.md)
+[![Engine](https://img.shields.io/badge/engine-8aed9bf8-0969da?style=flat-square)](docs/RELEASE_V1.3.0.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%2F%20sm120a-0078d4?style=flat-square)](docs/BUILD.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-lightgrey?style=flat-square)](LICENSE)
 
-[快速开始](#快速开始) · [v1.2.0 更新](#v120-更新) · [实测数据](#实测数据) · [文档地图](#文档地图) · [下载](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/tag/v1.2.0)
+[快速开始](#快速开始) · [v1.3.0 更新](#v130-更新) · [模型下载](docs/MODELS.md) · [实测数据](#实测数据) · [文档地图](#文档地图) · [下载](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/tag/v1.3.0)
 
 </div>
 
@@ -25,17 +25,26 @@ NInfer 推理 · KVMem 分层 KV · MTP3 推测解码 · dsh Agent 工作台
 
 | 问题 | 回答 |
 |---|---|
-| **这是什么？** | 一个面向本地代码/文件/网页任务的 27B Agent 运行栈：NInfer 引擎 + KVMem 长历史 + MTP3 + dsh 网页 / Pmod 桌面界面。 |
+| **这是什么？** | 一个面向本地代码/文件/网页任务的 27B Agent 运行栈：NInfer 引擎（EXL3 + GGUF）+ KVMem 长历史 + MTP + dsh 网页 / Pmod 桌面界面。 |
 | **跑在哪？** | 维护者直接验证 **RTX 5070 Ti Laptop 12GB / i7-14650HX / 32GB RAM / Windows**；其他 12GB+ 显卡需要匹配架构的构建。 |
-| **默认配置？** | Qwen3.8-27B GSQ-RCO IQ3_XXS + MTP3，**RK4V4 + GDN FP32**，DeviceKV 36864 / Retrieve 3840 / HostKV 7168 MiB，xhigh。 |
-| **v1.2.0 的重点？** | 修复 CPU 视觉分块边界 `scatter`，为摘要截断增加有界恢复，并恢复 DSH 思考强度界面。 |
+| **v1.3.0 推荐配置？** | `EXL3 SCP_3.00bpw` + MTP4（`-Preset 12gb-exl3`），**RK8V4 + GDN FP32**，DeviceKV 49152 / Sink 14336 / Recent 26624 / Retrieve 6144 / PrefillChunk 512 / HostKV 7168 MiB，`--wddm-evictable-budget` + `--embedding-host`；兼容保留 GSQ-RCO IQ3_XXS (`12gb`: DeviceKV 36864 / RK4V4)。 |
+| **v1.3.0 的重点？** | 原生 **EXL3 (`mul1` Trellis + `SCP_` 半整数)** 支持、Windows WDDM 可逐出权重预算（12GB 放进 `49152 rk8v4`）及 `chunk 512` prefill 提速 **+33.1%**。 |
 | **不适合什么？** | 不能把它当成“所有任务全面超过云端模型”或所有同名错误、工具循环均已消失的证明。 |
 
 > **桌面端：** 仓库同时包含 [`desktop/`](desktop/) 的 **Pmod** 图形工作台（Tauri 2 + Vue 3.5），提供对话、模型配置、显存监控和 OpenAI 兼容网关；安装包构建脚本在 [`scripts/build-inno-installer.ps1`](scripts/build-inno-installer.ps1)。这是可选前端，不改变引擎和默认 Agent。
 
 ![Pmod 桌面端](docs/images/02-chat.png)
 
-## v1.2.0 更新
+## v1.3.0 更新
+
+- **原生 EXL3 + SM120 集成**：支持 [`turboderp/Qwen3.8-27B-exl3`](https://huggingface.co/turboderp/Qwen3.8-27B-exl3/tree/SCP_3.00bpw) 的 `SCP_3.00bpw`（12GB）/ `SCP_4.00bpw`（16GB）/ `SCP_2.20bpw`（含 `2.5 / 3.5 bpw` 半整数位宽），默认开启 `NINFER_EXL3_INT8_MODE=2` 与 MTP4 (`--draft-tokens 4`)，转换阶段将 BF16 词表压缩为 `Q4`（`exl3_12gb`）或 `Q5`（`exl3_16gb`）。
+- **WDDM 显存优化与 `49152 rk8v4`**：通过 `--wddm-evictable-budget` 与 `--embedding-host` 在 12GB Windows WDDM 下释放驻留预算，将活跃页池从 `36864 rk4v4` 提升至 **`49152 rk8v4`**（`Sink 14336 / Recent 26624 / Retrieve 6144`），RTX 5070 Ti Laptop 12GB 实测占用 `11,512–11,516 MiB`（`429–433 MiB free`）。
+- **Prefill 分块加速（`--prefill-chunk 512`）**：避开 `chunk 128` 落在 `exl3_gemm` 反量化阈值（`256`）以下的低效区间，让大矩阵稳定走 cuBLAS BF16 Tensor Core——同 `28,870`-token 提示词 prefill 从 **`529.0 tok/s`（`54.6s` TTFT）提至 `704.1 tok/s`（`41.1s` TTFT，+33.1%）**。
+- **启动器与采样器预设**：`start.ps1` 已支持 `rk8v4`、`PrefillChunk` 与 `PostThinkingSampler`；`-Preset 12gb-exl3` 默认套用以上 12GB EXL3 优化与 `--post-thinking-sampler temp=0.25,top_p=0.9,presence=0.4`（支持可选 `--vision-cpu --vision-max-merged 256`；显存吃紧可回落 `36864 / rk4v4 / chunk 128`）。
+
+[下载 v1.3.0 引擎附件](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/download/v1.3.0/ninfer-5070ti-win-x64-sm120a-v1.3.0.zip)（仅引擎，不含模型、DSH 或运行 DLL）。引擎 SHA-256 `8aed9bf81880e2e59dc27d3aa014ecb3f04eda50ec1ee0172fe80ac8f0387f0a`；[v1.3.0 说明与实测边界](docs/RELEASE_V1.3.0.md) · [模型下载与转换](docs/MODELS.md)。
+
+## v1.2.0 更新（历史）
 
 **2026-11-15 后续源码修正（尚未发行新 Release）：** 撤除状态卡、任务账本、待办收尾及截图续作的重复用户消息注入，禁用原生重复调用提醒；旧状态卡开关不再生效。保留压缩失败停止保护、正常工具结果和执行校验。首次消息顺序修复仅保留为候选，默认关闭：虽已确认检索查询改为真实任务，尚无充分证据支持替换日常。49项确定性检查通过，长测报告保留。[结果与日常建议](docs/DSH_QUERY_ORIGIN_20261115.md) · [现有安装迁移](integrations/README.md)。这些 DSH 修正无需更换引擎附件，单独替换 exe 不会生效。
 
@@ -102,21 +111,26 @@ scatter: expected src [D,V], indices [V], dst [D,T]
 
 ### 方式 A：源码安装（推荐）
 
-需要 **Node.js 24+**、**VC++ x64 运行库**、兼容 CUDA 13 的 NVIDIA 驱动，以及一个含 MTP 的 v3 `.ninfer` 模型。
+需要 **Node.js 24+**、**VC++ x64 运行库**、兼容 CUDA 13 的 NVIDIA 驱动，以及一个含 MTP 的 v3 `.ninfer` 模型（模型下载与转换见 [模型来源与转换](docs/MODELS.md)）。
+
+**EXL3 `SCP_3.00bpw`（v1.3.0 · 12GB 推荐）：**
 
 ```powershell
 git clone https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer.git
 cd Sparkle-Qwen27b-Kvmem-ninfer
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 `
-  -ModelPath "D:\Models\qwen3.8-27b-gsq-rco-iq3-xxs.ninfer"
+  -Preset 12gb-exl3 `
+  -ModelPath "D:\Models\qwen3.8-27b-exl3-scp3.ninfer"
 .\start.cmd
 ```
+
+*(16GB 显卡可选 [`SCP_4.00bpw`](https://huggingface.co/turboderp/Qwen3.8-27B-exl3/tree/SCP_4.00bpw) 搭配 `-Preset 16gb-exl3`；如沿用 GSQ-RCO IQ3_XXS GGUF 转换产物，可去掉 `-Preset 12gb-exl3` 或改用 `-Preset 12gb`。)*
 
 首次启动会下载固定哈希的引擎/依赖、加载权重并捕获 CUDA Graph。启动完成后，dsh 私有登录 URL 在 `runtime/logs/dsh.stdout.log`；**不要公开这个 URL**。
 
 ### 方式 B：引擎附件
 
-下载上面的 `v1.2.0` ZIP，把 `ninfer-serve.exe` 放到 `runtime/engine/`，再运行 `setup.ps1` 完成依赖与配置。引擎附件不含模型、Node、dsh 或运行 DLL，不是完整整合包。
+下载上面的 `v1.3.0` ZIP，把 `ninfer-serve.exe` 放到 `runtime/engine/`，再运行 `setup.ps1` 完成依赖与配置。引擎附件不含模型、Node、dsh 或运行 DLL，不是完整整合包。
 
 ### 默认端口
 
@@ -128,7 +142,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 `
 
 ## 实测数据
 
-> 以下不是统一基准：不同测试使用了不同二进制、端口和夹具。完整数据与限制见 [v1.1.0 质量保真记录](docs/QUALITY_FIDELITY_V1.1.0.md) 和 [`benchmarks/evidence/v1.1.0/`](benchmarks/evidence/v1.1.0/)。
+### v1.3.0 EXL3 12GB 实测（RTX 5070 Ti Laptop 12GB · `SCP_3.00bpw`）
+
+| 测试项 | 参数 / 条件 | 实测结果 |
+|---|---|---|
+| **28.8K Prefill A/B (`chunk 128`)** | `DeviceKV 49152` `rk8v4`（`exl3_gemm` 路径） | `529.0 tok/s`，TTFT `54.6s`，显存 `11,402 MiB`（`543 MiB free`） |
+| **28.8K Prefill A/B (`chunk 512`)** | `DeviceKV 49152` `rk8v4`（cuBLAS Tensor Core） | **`704.1 tok/s`（+33.1%），TTFT `41.1s`，显存 `11,514 MiB`（`431 MiB free`）** |
+| **12GB E2E（含 CPU BF16 视觉）** | `--wddm-evictable-budget`、`--embedding-host`、`MTP4`、`chunk 512`、`--vision-cpu --vision-max-merged 256` | 运行显存 `11,512–11,516 MiB`（`429–433 MiB free`）；短文本解码 **`102.6 tok/s`**；视觉测试 **`77.9 tok/s`** |
+
+> 以下为 `v1.1.0 / v1.2.0` GSQ-RCO IQ3_XXS 历史基准：不同测试使用了不同二进制、端口和夹具。完整数据与限制见 [v1.1.0 质量保真记录](docs/QUALITY_FIDELITY_V1.1.0.md) 和 [`benchmarks/evidence/v1.1.0/`](benchmarks/evidence/v1.1.0/)。
 
 ### 短上下文保真（39 题，首 token 分布）
 
@@ -205,7 +227,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 `
 
 | 我想… | 先看 |
 |---|---|
-| **了解 v1.2.0 和测试边界** | [v1.2.0 更新说明](docs/RELEASE_V1.2.0.md) · [脱敏验证汇总](benchmarks/evidence/v1.2.0/validation.json) |
+| **了解 v1.3.0 EXL3 与测试边界** | [v1.3.0 更新说明](docs/RELEASE_V1.3.0.md) · [模型下载与 EXL3 转换](docs/MODELS.md) |
+| **了解 v1.2.0 和历史测试边界** | [v1.2.0 更新说明](docs/RELEASE_V1.2.0.md) · [脱敏验证汇总](benchmarks/evidence/v1.2.0/validation.json) |
 | **安装 / 升级 / 排错** | [安装说明](docs/INSTALL.md) · [部署维护手册](docs/DEPLOYMENT_AGENT_GUIDE.md) · [纠错文档](docs/TROUBLESHOOTING.md) |
 | **了解 v1.1.0 改了什么** | [v1.1.0 质量保真记录](docs/QUALITY_FIDELITY_V1.1.0.md) · [Release Notes](docs/RELEASE_NOTES.md) |
 | **核对两个引擎补丁** | [前邻页修复](docs/DEFERRED_NEIGHBOR_FIX.md) · [工具外壳修复](docs/TOOL_ENVELOPE_FIX.md) |
@@ -263,6 +286,6 @@ v0.1.0–v0.1.4 的检索上下文、semantic history、NVFP4、工具解析、�
 
 <div align="center">
 
-**[⬆ 回到顶部](#sparkle-qwen27b-kvmem-ninfer)** · [下载 v1.2.0](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/tag/v1.2.0) · [提交 Issue](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/issues)
+**[⬆ 回到顶部](#sparkle-qwen27b-kvmem-ninfer)** · [下载 v1.3.0](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/tag/v1.3.0) · [提交 Issue](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/issues)
 
 </div>

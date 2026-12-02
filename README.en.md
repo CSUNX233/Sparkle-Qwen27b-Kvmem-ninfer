@@ -8,12 +8,12 @@
 
 NInfer inference · KVMem tiered KV · MTP3 speculative decoding · dsh Agent workspace
 
-[![Version](https://img.shields.io/badge/version-v1.2.0-2ea44f?style=flat-square)](docs/RELEASE_V1.2.0.md)
-[![Engine](https://img.shields.io/badge/engine-f9a6b29c-0969da?style=flat-square)](docs/RELEASE_V1.2.0.md)
+[![Version](https://img.shields.io/badge/version-v1.3.0-2ea44f?style=flat-square)](docs/RELEASE_V1.3.0.md)
+[![Engine](https://img.shields.io/badge/engine-8aed9bf8-0969da?style=flat-square)](docs/RELEASE_V1.3.0.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%2F%20sm120a-0078d4?style=flat-square)](docs/BUILD.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-lightgrey?style=flat-square)](LICENSE)
 
-[Quick start](#quick-start) · [v1.2.0](#v120-update) · [Measurements](#measurements) · [Docs](#documentation-map) · [Download](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/tag/v1.2.0)
+[Quick start](#quick-start) · [v1.3.0](#v130-update) · [Model downloads](docs/MODELS.md) · [Measurements](#measurements) · [Docs](#documentation-map) · [Download](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/tag/v1.3.0)
 
 </div>
 
@@ -21,23 +21,30 @@ NInfer inference · KVMem tiered KV · MTP3 speculative decoding · dsh Agent wo
 
 > **Need two concurrent sequences?** Use the [`kvmem-dual-lane`](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/tree/kvmem-dual-lane) branch; `main` remains the single-lane daily build and the branch is not merged. It is a controlled-trial candidate and requires `NINFER_KV_COMPACT=1`. On 12GB it was validated with 2×40K prompts and MTP3 eager (131K context / 32K pool); the full 16GB budget and dual MTP+Graph remain unvalidated. Prebuilt v6 engine: [download](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/download/kvmem-dual-lane-v6/ninfer-dual-lane-v6-win-x64-sm120a.exe) (SHA-256 `14e97b700b25957d3caf636bc48a43f7b399fce8f9cec1f4550ecd4a1adc8ce9`); build notes and limits are in the branch's [dual-lane handoff](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/blob/kvmem-dual-lane/docs/KVMEM_DUAL_LANE_HANDOFF.md).
 
-**Source update, 2026-11-14 (no new Release):** Local automatic-compaction failures now stop the turn while preserving history. State cards batch tool results, emit ordinary checkpoints after eight successful edits/writes, and deduplicate failures; successful reads/shell calls no longer trigger periodic cards. All 28 focused tests pass; the reported long-task failure has not been reproduced on the affected PC. See [scope and limitations](docs/DSH_COMPACTION_CANDIDATE_20261114.md). This updates DSH modules and patches; replacing the engine executable alone does not apply it.
-
 ## At a glance
 
 | Question | Answer |
 |---|---|
-| **What is this?** | A local Agent stack for coding, files and web tasks: NInfer engine + KVMem long history + MTP3 + optional dsh web UI / Pmod desktop. |
+| **What is this?** | A local Agent stack for coding, files and web tasks: NInfer engine (EXL3 + GGUF) + KVMem long history + MTP + optional dsh web UI / Pmod desktop. |
 | **Where does it run?** | Directly validated on **RTX 5070 Ti Laptop 12GB / i7-14650HX / 32GB RAM / Windows**. Other 12GB+ GPUs need architecture-matched builds. |
-| **Defaults?** | Qwen3.8-27B GSQ-RCO IQ3_XXS + MTP3, **RK4V4 + GDN FP32**, DeviceKV 36864 / Retrieve 3840 / HostKV 7168 MiB, xhigh. |
-| **v1.2.0 focus?** | CPU vision chunk-boundary fix, bounded recovery from truncated summaries, and restored DSH reasoning controls. |
+| **v1.3.0 recommended defaults?** | `EXL3 SCP_3.00bpw` + MTP4 (`-Preset 12gb-exl3`), **RK8V4 + GDN FP32**, DeviceKV 49152 / Sink 14336 / Recent 26624 / Retrieve 6144 / PrefillChunk 512 / HostKV 7168 MiB, `--wddm-evictable-budget` + `--embedding-host`; GSQ-RCO IQ3_XXS (`12gb`: DeviceKV 36864 / RK4V4) stays supported. |
+| **v1.3.0 focus?** | Native **EXL3 (`mul1` Trellis + `SCP_` half-bitwidth)** support, Windows WDDM evictable weight budget (`49152 rk8v4` on 12GB), and `chunk 512` prefill speedup (**+33.1%**). |
 | **What it is not?** | Proof that every task beats cloud models or that all similarly named errors and tool loops are resolved. |
 
 > **Desktop:** the repository also contains the **Pmod** GUI in [`desktop/`](desktop/) (Tauri 2 + Vue 3.5): chat, model configuration, VRAM monitoring and an OpenAI-compatible gateway. The installer build script is [`scripts/build-inno-installer.ps1`](scripts/build-inno-installer.ps1). It is an optional frontend and does not change the engine or default Agent.
 
 ![Pmod desktop](docs/images/02-chat.png)
 
-## v1.2.0 update
+## v1.3.0 update
+
+- **Native EXL3 + SM120 integration:** runs [`turboderp/Qwen3.8-27B-exl3`](https://huggingface.co/turboderp/Qwen3.8-27B-exl3/tree/SCP_3.00bpw) (`SCP_3.00bpw` for 12GB / `SCP_4.00bpw` for 16GB / `SCP_2.20bpw`, including `2.5 / 3.5 bpw` half-bitwidth tensors) with `NINFER_EXL3_INT8_MODE=2`, MTP4 (`--draft-tokens 4`), and quantized token embeddings (`Q4` via `exl3_12gb`, `Q5` via `exl3_16gb`).
+- **WDDM budget & `49152 rk8v4` on 12GB:** `--wddm-evictable-budget` and `--embedding-host` free resident VRAM headroom so RTX 5070 Ti Laptop 12GB fits **`DeviceKV=49152` `rk8v4`** (`Sink 14336 / Recent 26624 / Retrieve 6144`), observed at `11,512–11,516 MiB` VRAM (`429–433 MiB` free).
+- **Prefill chunk 512 (`--prefill-chunk 512`):** moves large prefill matmuls above the `exl3_gemm` dequant threshold (`256`) onto cuBLAS BF16 Tensor Cores, raising 28,870-token prefill speed from **`529.0 tok/s` (`54.6s` TTFT) to `704.1 tok/s` (`41.1s` TTFT, +33.1%)**.
+- **Launcher & sampler preset (`12gb-exl3`):** `start.ps1` now supports `rk8v4`, `PrefillChunk`, and `PostThinkingSampler`; `-Preset 12gb-exl3` applies these 12GB defaults plus `--post-thinking-sampler temp=0.25,top_p=0.9,presence=0.4` (optional `--vision-cpu --vision-max-merged 256`; conservative fallback `36864 / rk4v4 / chunk 128`).
+
+[Download the v1.3.0 engine asset](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/download/v1.3.0/ninfer-5070ti-win-x64-sm120a-v1.3.0.zip). It contains the engine only, without model weights, DSH or runtime DLLs. Engine SHA-256: `8aed9bf81880e2e59dc27d3aa014ecb3f04eda50ec1ee0172fe80ac8f0387f0a`. See [v1.3.0 release notes](docs/RELEASE_V1.3.0.md) and [model sources & conversion](docs/MODELS.md).
+
+## v1.2.0 update (historical)
 
 - **Image boundary:** CPU/host-staged vision with MTP could hit a `scatter` shape error when the first image token landed at a prefill boundary. The fix stages the needed next column without increasing the planned worst-case staging allocation.
 - **Compaction recovery:** if a local model's first summary reaches the output cap, discard it and retry that auxiliary summary once at low reasoning effort. An incomplete retry preserves history and stops the turn; normal conversation settings are unchanged.
@@ -102,21 +109,26 @@ HTTP 500; `--recover-invariant-failures` kept the engine alive, but continuing t
 
 ### Option A: source install (recommended)
 
-Requires **Node.js 24+**, the **VC++ x64 runtime**, a CUDA 13-compatible NVIDIA driver, and a v3 `.ninfer` model containing MTP.
+Requires **Node.js 24+**, the **VC++ x64 runtime**, a CUDA 13-compatible NVIDIA driver, and a v3 `.ninfer` model containing MTP (see [model sources & conversion](docs/MODELS.md)).
+
+**EXL3 `SCP_3.00bpw` (v1.3.0 recommended for 12GB):**
 
 ```powershell
 git clone https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer.git
 cd Sparkle-Qwen27b-Kvmem-ninfer
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 `
-  -ModelPath "D:\Models\qwen3.8-27b-gsq-rco-iq3-xxs.ninfer"
+  -Preset 12gb-exl3 `
+  -ModelPath "D:\Models\qwen3.8-27b-exl3-scp3.ninfer"
 .\start.cmd
 ```
+
+*(For 16GB GPUs use [`SCP_4.00bpw`](https://huggingface.co/turboderp/Qwen3.8-27B-exl3/tree/SCP_4.00bpw) with `-Preset 16gb-exl3`; for GSQ-RCO IQ3_XXS GGUF artifacts use `-Preset 12gb` or omit `-Preset`.)*
 
 The first start downloads checksum-pinned dependencies, loads weights and captures CUDA graphs. The private dsh login URL is written to `runtime/logs/dsh.stdout.log`; **do not publish it**.
 
 ### Option B: engine asset
 
-Download the `v1.2.0` ZIP, place `ninfer-serve.exe` in `runtime/engine/`, then run `setup.ps1`. The asset contains no model, Node, dsh or runtime DLLs.
+Download the `v1.3.0` ZIP, place `ninfer-serve.exe` in `runtime/engine/`, then run `setup.ps1`. The asset contains no model, Node, dsh or runtime DLLs.
 
 ### Default ports
 
@@ -128,7 +140,15 @@ Download the `v1.2.0` ZIP, place `ninfer-serve.exe` in `runtime/engine/`, then r
 
 ## Measurements
 
-> Not a unified benchmark: binaries, ports and fixtures differed. Full data and limits: [v1.1.0 quality record](docs/QUALITY_FIDELITY_V1.1.0.md) and [`benchmarks/evidence/v1.1.0/`](benchmarks/evidence/v1.1.0/).
+### v1.3.0 EXL3 12GB (RTX 5070 Ti Laptop 12GB · `SCP_3.00bpw`)
+
+| Check | Config | Observed result |
+|---|---|---|
+| **28.8K Prefill A/B (`chunk 128`)** | `DeviceKV 49152` `rk8v4` (`exl3_gemm` path) | `529.0 tok/s`, TTFT `54.6 s`, VRAM `11,402 MiB` (`543 MiB free`) |
+| **28.8K Prefill A/B (`chunk 512`)** | `DeviceKV 49152` `rk8v4` (cuBLAS Tensor Core) | **`704.1 tok/s` (+33.1%), TTFT `41.1 s`, VRAM `11,514 MiB` (`431 MiB free`)** |
+| **12GB E2E (with CPU BF16 vision)** | `--wddm-evictable-budget`, `--embedding-host`, `MTP4`, `chunk 512`, `--vision-cpu --vision-max-merged 256` | Running VRAM `11,512–11,516 MiB` (`429–433 MiB free`); short text decode **`102.6 tok/s`**; vision check **`77.9 tok/s`** |
+
+> Historical `v1.1.0 / v1.2.0` GSQ-RCO IQ3_XXS notes (not a unified benchmark: binaries, ports and fixtures differed). Full data and limits: [v1.1.0 quality record](docs/QUALITY_FIDELITY_V1.1.0.md) and [`benchmarks/evidence/v1.1.0/`](benchmarks/evidence/v1.1.0/).
 
 ### Short-context fidelity (39 questions, first-token distribution)
 
@@ -205,6 +225,7 @@ request -> dsh Agent / tools -> cache guard -> NInfer engine
 
 | I want to... | Read |
 |---|---|
+| **Understand v1.3.0 EXL3 and limits** | [v1.3.0 release notes](docs/RELEASE_V1.3.0.md) · [Model downloads & conversion](docs/MODELS.md) |
 | **Install / upgrade / troubleshoot** | [Install](docs/INSTALL.md) · [Deployment guide](docs/DEPLOYMENT_AGENT_GUIDE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) |
 | **Understand v1.2.0 and its test limits** | [v1.2.0 details](docs/RELEASE_V1.2.0.md) · [Sanitized validation summary](benchmarks/evidence/v1.2.0/validation.json) |
 | **Understand v1.1.0** | [v1.1.0 quality record](docs/QUALITY_FIDELITY_V1.1.0.md) · [Release notes](docs/RELEASE_NOTES.md) |
@@ -256,6 +277,6 @@ Special thanks to Bilibili [0xFFFF7](https://search.bilibili.com/upuser?keyword=
 
 <div align="center">
 
-**[Back to top](#sparkle-qwen27b-kvmem-ninfer)** · [Download v1.2.0](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/tag/v1.2.0) · [Open an issue](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/issues)
+**[Back to top](#sparkle-qwen27b-kvmem-ninfer)** · [Download v1.3.0](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/tag/v1.3.0) · [Open an issue](https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/issues)
 
 </div>
